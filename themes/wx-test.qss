@@ -1,0 +1,42 @@
+/* 微信(Qt5 Widgets) 换肤验证用 QSS —— 克制但一眼可见。
+   QSS 只能改标准 Qt 控件（菜单/按钮/输入框/滚动条/设置窗等）；
+   聊天气泡、列表项等自绘区域大概率不受影响，这正是要验证的边界。 */
+
+/* 菜单：右键菜单、主菜单 —— 最容易验证生效 */
+QMenu {
+  background-color: #14281d;
+  color: #7CFC9A;
+  border: 1px solid #16c79a;
+}
+QMenu::item:selected {
+  background-color: #16c79a;
+  color: #000;
+}
+
+/* 按钮 */
+QPushButton {
+  background-color: #0f3460;
+  color: #e0f7ea;
+  border: 1px solid #16c79a;
+  border-radius: 6px;
+  padding: 4px 12px;
+}
+QPushButton:hover { background-color: #16c79a; color: #000; }
+
+/* 输入框 */
+QLineEdit, QTextEdit, QPlainTextEdit {
+  background-color: #16213e;
+  color: #e0f7ea;
+  border: 1px solid #16c79a;
+  border-radius: 4px;
+}
+
+/* 滚动条 —— 几乎每个窗口都有，很好验证 */
+QScrollBar:vertical { background: #14281d; width: 10px; }
+QScrollBar::handle:vertical { background: #16c79a; border-radius: 5px; }
+
+/* 设置窗等标准对话框的复选框/下拉 */
+QCheckBox, QRadioButton, QLabel, QComboBox { color: #7CFC9A; }
+QComboBox, QComboBox QAbstractItemView {
+  background-color: #16213e; color: #e0f7ea; border: 1px solid #16c79a;
+}

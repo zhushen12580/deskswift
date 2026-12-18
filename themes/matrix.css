@@ -1,0 +1,13 @@
+/* deskswift demo 主题：黑客帝国风，验证注入是否生效用 */
+:root, body, html {
+  background: #000 !important;
+  color: #00ff41 !important;
+}
+* {
+  background-color: transparent !important;
+  color: #00ff41 !important;
+  border-color: #00ff41 !important;
+  font-family: "Consolas", "Cascadia Mono", monospace !important;
+  caret-color: #00ff41 !important;
+}
+::selection { background: #00ff41 !important; color: #000 !important; }

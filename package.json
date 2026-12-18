@@ -1,0 +1,47 @@
+{
+  "name": "deskswift",
+  "productName": "deskswift",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "一句话给任何桌面软件换肤（CLI + 内置 Agent 客户端）",
+  "main": "app/main.js",
+  "scripts": {
+    "start": "npm --prefix app start",
+    "test": "node test-identify.mjs && node test-refresh.mjs",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "dependencies": {
+    "ws": "^8.22.0"
+  },
+  "build": {
+    "appId": "dev.deskswift.app",
+    "productName": "deskswift",
+    "electronVersion": "33.4.11",
+    "electronDist": "app/node_modules/electron/dist",
+    "directories": {
+      "output": "dist",
+      "app": "."
+    },
+    "files": [
+      "package.json",
+      "deskswift.mjs",
+      "bridge/**/*",
+      "app/**/*",
+      "!app/node_modules/**",
+      "!app/package-lock.json"
+    ],
+    "win": {
+      "icon": "app/icon.png",
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "shortcutName": "deskswift"
+    }
+  },
+  "devDependencies": {
+    "electron-builder": "^26.18.0"
+  }
+}

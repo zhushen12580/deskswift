@@ -1,0 +1,69 @@
+/* 现代墨水屏 — 纸 #ECE9E0 / 墨 #262622 / 低饱和 高对比 哑光 纸感
+   为 draw.io 的真实类名定制（由 deskswift structure 读出）。
+   这份文件同时就是一个"风格技能"：换个软件时据此重定向到它的类名即可。 */
+
+/* 大面板铺纸色、文字墨色 */
+html, body,
+.geEditor, .geMenubarContainer, .geMenubar,
+.geSidebarContainer, .geSidebar, .geFormatContainer,
+.geFormatContent, .geFormatSection, .geCollapsibleContent {
+  background-color: #ECE9E0 !important;
+  color: #262622 !important;
+}
+
+/* 文本一律墨色 */
+.geItem, .geTitle, .geFilename, .geStatus, .geStyleLabel,
+.geCollapsibleTitle, .geFormatTitle, a, span, label, td {
+  color: #262622 !important;
+}
+
+/* 画布：纸底（网格线交给 draw.io 自己画，淡灰即可） */
+.geDiagramContainer, .geDiagramBackdrop, #graph, .geBackgroundPage {
+  background-color: #ECE9E0 !important;
+}
+
+/* 顶栏 / 工具栏：略深一档的纸，细墨边分隔 */
+.geMenubarContainer, .geToolbarContainer, .geToolbar {
+  background-color: #E4E0D6 !important;
+  border-color: #C9C5B8 !important;
+}
+
+/* 输入框 / 搜索框：亮一档的纸 + 墨边 */
+input, textarea, #geOmniSearch {
+  background-color: #F4F1EA !important;
+  color: #262622 !important;
+  border: 1px solid #C9C5B8 !important;
+  box-shadow: none !important;
+}
+input[type="checkbox"], input[type="radio"] { accent-color: #262622 !important; }
+
+/* 普通按钮：哑光纸，去彩去阴影 */
+button, .geBtn {
+  background-color: #E0DCD0 !important;
+  color: #262622 !important;
+  border: 1px solid #C9C5B8 !important;
+  box-shadow: none !important;
+}
+/* 主按钮：墨底纸字（唯一的高对比块） */
+.gePrimaryBtn {
+  background-color: #262622 !important;
+  color: #ECE9E0 !important;
+  border-color: #262622 !important;
+}
+
+/* 格式面板标签页 */
+.geFormatTitle { background-color: #DAD6CA !important; }
+.geActiveFormatTitle, .geFormatTitle.geActiveFormatTitle {
+  background-color: #ECE9E0 !important;
+  border-bottom: 2px solid #262622 !important;
+}
+
+/* 墨水屏关键：所有彩色图标/缩略图压成灰阶 */
+img, svg, .geSprite, .geAdaptiveAsset, .geToolbarButton {
+  filter: grayscale(1) contrast(1.05) !important;
+}
+/* 橙色 app 图标压成墨块 */
+.geAppIcon { background-color: #262622 !important; filter: grayscale(1) !important; }
+
+/* 边框统一低饱和米灰 */
+* { border-color: #C9C5B8 !important; }
