@@ -75,14 +75,32 @@ export async function execTool(name, input, port, target) {
     return { text: css ? `${out}\n\n[deskswift 已注入的样式，${css.length} 字符。apply_css 会整体替换它；用户只要求改一部分时，以它为底改完整份再提交]\n${css}` : out };
   }
   // 注入/清除作用到该软件的所有窗口；读结构和截图只看选中的主窗
-  if (name === "apply_css") { await applyCSSAll(port, String(input?.css || "")); return { text: "已注入样式。" }; }
-  if (name === "clear_styles") { await applyCSSAll(port, ""); return { text: "已清除样式。" }; }
+  if (name === "apply_css") {
+    if (typeof input?.css !== "string" || !input.css.trim()) throw new Error("样式不能为空。");
+    await applyCSSAll(port, input.css, target);
+    return { text: "已注入样式。" };
+  }
+  if (name === "clear_styles") { await applyCSSAll(port, "", target); return { text: "已清除样式。" }; }
   if (name === "screenshot") {
     const out = path.join(os.tmpdir(), "deskswift-shot.png");
     const r = await captureShot(port, target, out);
     return { image: r.data };
   }
   return { text: `未知工具 ${name}` };
+}
+
+// API 和本机引擎共用同一份工具执行结果。模型发出调用时还不能确认注入成功。
+export async function runTool({ id, name, input }, port, target, cb) {
+  cb.onTool?.(name, input, id);
+  let out;
+  try {
+    out = await execTool(name, input, port, target);
+    if (name === "apply_css") await cb.onApplyCss?.(input.css);
+  } catch (e) {
+    out = { error: true, text: `工具 ${name} 失败：${e.message}` };
+  }
+  cb.onToolResult?.(id, name, out);
+  return out;
 }
 
 // --- Anthropic Messages API（非流式，主进程无 CORS）---
@@ -135,11 +153,7 @@ export async function runAgent({ prompt, port = 9222, target = null }, settings,
     for (const b of resp.content) {
       if (b.type !== "tool_use") continue;
       if (signal?.aborted) throw new Error("已取消");
-      cb.onTool?.(b.name, b.input);
-      let out;
-      try { out = await execTool(b.name, b.input, port, target); }
-      catch (e) { out = { text: `工具 ${b.name} 失败：${e.message}` }; }
-      cb.onToolResult?.(b.id, b.name, out);
+      const out = await runTool(b, port, target, cb);
       if (out.image) {
         toolResults.push({ type: "tool_result", tool_use_id: b.id, content: "Screenshot captured." });
         imageMsgs.push({
@@ -150,7 +164,7 @@ export async function runAgent({ prompt, port = 9222, target = null }, settings,
           ],
         });
       } else {
-        toolResults.push({ type: "tool_result", tool_use_id: b.id, content: String(out.text) });
+        toolResults.push({ type: "tool_result", tool_use_id: b.id, content: String(out.text), is_error: !!out.error });
       }
     }
     messages.push({ role: "user", content: toolResults });

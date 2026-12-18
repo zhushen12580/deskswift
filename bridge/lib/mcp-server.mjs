@@ -24,7 +24,7 @@ export function createMcpServer({ onToolCall }) {
           tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.input_schema })),
         };
       case "tools/call":
-        return { content: await onToolCall(req.params.name, req.params.arguments || {}) };
+        return onToolCall(req.params.name, req.params.arguments || {}, req.id);
       case "ping":
         return {};
       default:

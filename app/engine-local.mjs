@@ -5,7 +5,7 @@
 import { mkdirSync } from "node:fs";
 import { createMcpServer } from "../bridge/lib/mcp-server.mjs";
 import { adapters } from "../bridge/adapters/index.mjs";
-import { TOOLS, SYSTEM, execTool } from "./agent.mjs";
+import { TOOLS, SYSTEM, runTool } from "./agent.mjs";
 
 // 探测本机两种引擎是否已安装 / 登录。返回 { "claude-code": {...}, codex: {...} }
 export async function detectEngines() {
@@ -30,15 +30,11 @@ export async function runLocal({ engine, prompt, port = 9222, target = null, res
   mkdirSync(workRoot, { recursive: true });
 
   const mcp = createMcpServer({
-    onToolCall: async (name, args) => {
-      if (name === "apply_css" && args?.css) cb.onApplyCss?.(args.css);
-      try {
-        const out = await execTool(name, args, port, target);
-        if (out.image) return [{ type: "image", mimeType: "image/png", data: out.image }];
-        return [{ type: "text", text: String(out.text) }];
-      } catch (e) {
-        return [{ type: "text", text: `Error: ${e.message}` }];
-      }
+    // 用实际执行结果通知界面，避免 CLI 转述的工具事件重复或误报成功。
+    onToolCall: async (name, input, id) => {
+      const out = await runTool({ id, name, input }, port, target, cb);
+      const item = out.image ? { type: "image", mimeType: "image/png", data: out.image } : { type: "text", text: String(out.text) };
+      return { content: [item], isError: !!out.error };
     },
   });
   mcp.setTools(TOOLS);
@@ -48,7 +44,6 @@ export async function runLocal({ engine, prompt, port = 9222, target = null, res
   const onAbort = () => run.kill();
   signal?.addEventListener?.("abort", onAbort, { once: true });
 
-  const names = new Map(); // tool_use id → name（tool_result 事件只带 id）
   let finalText = "";
   let err = null;
   let sessionId = resume;
@@ -57,8 +52,6 @@ export async function runLocal({ engine, prompt, port = 9222, target = null, res
       switch (ev.type) {
         case "session": sessionId = ev.id; cb.onSession?.(ev.id); break;
         case "text": if (ev.text) { finalText = ev.text; cb.onText?.(ev.text); } break;
-        case "tool_use": names.set(ev.id, ev.name); cb.onTool?.(ev.name, ev.input); break;
-        case "tool_result": cb.onToolResult?.(ev.id, names.get(ev.id), { text: ev.text, image: ev.text === "[image]" }); break;
         case "error": err = ev; break;
       }
     }

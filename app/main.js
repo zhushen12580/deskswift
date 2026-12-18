@@ -76,12 +76,15 @@ ipcMain.handle("app:identify", async (_e, target) => {
 });
 
 const PORT_LO = 9222, PORT_HI = 9240;
-const portFree = async (p) => { try { await fetch(`http://127.0.0.1:${p}/json/version`); return false; } catch { return true; } }; // 通了=占用
-// 找一个没被占用的调试端口；prefer（固定皮肤时记下的端口）空闲就优先用它
-async function freePort(prefer = 0) {
-  if (prefer >= PORT_LO && prefer <= PORT_HI && (await portFree(prefer))) return prefer;
-  for (let p = PORT_LO; p <= PORT_HI; p++) if (await portFree(p)) return p;
-  return null;
+const reservedPorts = new Set();
+// 系统还看不到启动中的监听者，选取和预留之间不能再 await。
+async function reservePort(prefer) {
+  const owners = await debugPortOwners();
+  const ports = Array.from({ length: PORT_HI - PORT_LO + 1 }, (_, i) => PORT_LO + i);
+  if (ports.includes(prefer)) ports.unshift(prefer);
+  const port = ports.find((p) => !owners.has(p) && !reservedPorts.has(p));
+  if (port) reservedPorts.add(port);
+  return port;
 }
 
 // 跑一段 PowerShell，返回 stdout（强制 UTF-8，否则中文按 GBK 输出会乱码）
@@ -109,18 +112,10 @@ async function debugPortOwners() {
   }
   return m;
 }
-// 某 exe 正在跑的 pid。ASCII 文件名走 tasklist（快）；中文文件名在 tasklist 输出里是 GBK，改用 PowerShell 按完整路径匹配
+// 探测和重启都只认完整路径；不同目录的同名进程、读不到路径的进程一律不匹配。
 async function pidsOf(exe) {
-  const base = path.basename(exe);
-  if (!/^[\x20-\x7e]+$/.test(base)) {
-    return nums(await psRun(`@(Get-Process -ErrorAction SilentlyContinue | ? { $_.Path -and $_.Path -ieq ${psq(exe)} } | % Id) -join ','`));
-  }
-  const pids = [];
-  for (const line of (await runExe("tasklist", ["/fo", "csv", "/nh", "/fi", `IMAGENAME eq ${base}`])).split(/\r?\n/)) {
-    const c = line.match(/^"([^"]+)","(\d+)"/);
-    if (c && c[1].toLowerCase() === base.toLowerCase()) pids.push(+c[2]);
-  }
-  return pids;
+  const full = path.resolve(exe);
+  return nums(await psRun(`@([System.Diagnostics.Process]::GetProcessesByName(${psq(path.parse(full).name)}) | Where-Object { $_.Path -ieq ${psq(full)} } | ForEach-Object Id) -join ','`));
 }
 // 探测：在跑的 pid + 它占着的调试端口。Electron/CEF 端口开在自身进程上；
 // WebView2 开在 msedgewebview2 子进程上——只有这种才走慢的 WMI 查子进程
@@ -137,16 +132,23 @@ async function probeExe(exe) {
 
 // 启动软件并开调试端口。先探测：已带端口在跑→直接用；在跑但没端口→报 RUNNING（单实例再启动会失败）
 async function launchExe(exe, prefer = 0) {
+  exe = path.resolve(exe);
   const pr = await probeExe(exe);
   if (pr.ports.length) return { ok: true, already: true, port: pr.ports[0], exe, name: path.basename(exe) };
   if (pr.pids.length) return { ok: false, code: "RUNNING", exe };
-  const port = await freePort(prefer);
+  const port = await reservePort(prefer);
   if (!port) return { ok: false, code: "NO_FREE_PORT", error: "9222–9240 端口都占用了，先关掉几个再试。" };
   try {
     const r = await launchApp(exe, port);
+    const owner = await appInfo(port);
+    if (!owner.ok || path.resolve(owner.exe).toLowerCase() !== exe.toLowerCase()) {
+      return { ok: false, code: "PORT_MISMATCH", error: "无法确认调试端口属于所选程序，已停止关联。" };
+    }
     return { ok: true, port, exe, framework: r.info?.fw || "", name: path.basename(exe) };
   } catch (e) {
     return { ok: false, code: "NO_PORT", error: e.message };
+  } finally {
+    reservedPorts.delete(port);
   }
 }
 
@@ -179,14 +181,12 @@ async function iconFor(exe) {
 ipcMain.handle("app:icon", async (_e, exe) => ({ ok: true, icon: await iconFor(exe) }));
 
 // 运行中软件：调试端口 → 进程 → exe / 产品名 / 图标（WebView2 的端口在 msedgewebview2 子进程上，取它的父进程）
-const infoCache = new Map(); // `${port}:${pid}` -> info
-ipcMain.handle("app:info", async (_e, port) => {
+// 渲染进程只在发现新目标时查询。端口和 PID 都可能被系统复用，不能永久缓存它们的归属。
+async function appInfo(port) {
   const pid = (await debugPortOwners()).get(Number(port));
   if (!pid) return { ok: false };
-  const ck = `${port}:${pid}`;
-  if (infoCache.has(ck)) return { ok: true, ...infoCache.get(ck) };
   const out = await psRun(`$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; $path = $p.Path
-if ($path -and ($path -ilike '*\\msedgewebview2.exe')) { $pp = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).ParentProcessId; if ($pp) { $path = (Get-Process -Id $pp -ErrorAction SilentlyContinue).Path } }
+if ($path -and ($path -ilike '*\\msedgewebview2.exe')) { $pp = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue).ParentProcessId; $path = if ($pp) { (Get-Process -Id $pp -ErrorAction SilentlyContinue).Path } }
 $desc = ''; if ($path) { try { $desc = (Get-Item $path).VersionInfo.FileDescription } catch {} }
 @{ path = $path; desc = $desc } | ConvertTo-Json -Compress`);
   let exe = "", desc = "";
@@ -195,10 +195,9 @@ $desc = ''; if ($path) { try { $desc = (Get-Item $path).VersionInfo.FileDescript
   // 名字优先级：开始菜单里的名字 > exe 的产品描述 > 文件名
   const installed = (installedCache || []).find((a) => a.exe.toLowerCase() === exe.toLowerCase());
   const name = (installed && installed.name) || String(desc || "").trim() || path.basename(exe, path.extname(exe));
-  const info = { exe, name, icon: await iconFor(exe) };
-  infoCache.set(ck, info);
-  return { ok: true, ...info };
-});
+  return { ok: true, exe, name, icon: await iconFor(exe) };
+}
+ipcMain.handle("app:info", (_e, port) => appInfo(port));
 
 // 固定皮肤：把指向该 exe 的快捷方式（开始菜单/桌面/任务栏）参数加上 --remote-debugging-port=PORT（及防遮挡参数），正常双击也带端口；port=0 取消
 ipcMain.handle("app:pinShortcut", async (_e, exe, port) => {
@@ -301,9 +300,9 @@ ipcMain.handle("app:shot", async (_e, port, target) => {
 
 // C4：清除注入的 <style>（该软件所有窗口）。disableAuto=true 时（"还原原样"按钮）同时关掉 C7 自动重应用；
 // "对比原样"的临时清除不传 disableAuto，不影响自动重应用意愿。
-ipcMain.handle("app:clear", async (_e, port, appKey, disableAuto) => {
+ipcMain.handle("app:clear", async (_e, port, appKey, disableAuto, target) => {
   try {
-    await applyCSSAll(Number(port) || 9222, "");
+    await applyCSSAll(Number(port) || 9222, "", target);
     if (disableAuto && appKey) await putApp(appKey, { autoReapply: false }).catch(() => {});
     return { ok: true };
   } catch (e) {
@@ -312,10 +311,10 @@ ipcMain.handle("app:clear", async (_e, port, appKey, disableAuto) => {
 });
 
 // C4/C5：对比原样后重注入上次样式（内存没有就读持久化，支持跨重启）
-ipcMain.handle("app:reapply", async (_e, port, appKey) => {
+ipcMain.handle("app:reapply", async (_e, port, appKey, target) => {
   const css = lastCss[appKey] ?? (await getApp(appKey))?.lastCss ?? "";
   try {
-    await applyCSSAll(Number(port) || 9222, css);
+    await applyCSSAll(Number(port) || 9222, css, target);
     return { ok: true, had: !!css };
   } catch (e) {
     return { ok: false, error: e.message };
@@ -323,9 +322,9 @@ ipcMain.handle("app:reapply", async (_e, port, appKey) => {
 });
 
 // 技能缓存的 CSS 直接套用（不走 AI），并记为该软件当前皮肤
-ipcMain.handle("app:applyCss", async (_e, port, appKey, css, prompt) => {
+ipcMain.handle("app:applyCss", async (_e, port, appKey, css, prompt, target) => {
   try {
-    await applyCSSAll(Number(port) || 9222, String(css || ""));
+    await applyCSSAll(Number(port) || 9222, String(css || ""), target);
     if (appKey && css) { lastCss[appKey] = css; await putApp(appKey, { lastCss: css, lastPrompt: prompt || "", autoReapply: true }); }
     return { ok: true };
   } catch (e) {
@@ -340,11 +339,20 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
   const p = Number(port) || 9222;
   const abort = (agentAbort = new AbortController());
   const send = (ch, payload) => { if (!e.sender.isDestroyed()) e.sender.send(ch, payload); };
-  // 注入 CSS 时记住（内存 + 持久化），供"对比原样"和跨重启/软件重启自动重应用（C7）
-  const onApply = (css) => {
-    if (!css || !appKey) return;
-    lastCss[appKey] = css;
-    putApp(appKey, { lastCss: css, lastPrompt: prompt, autoReapply: true }).catch(() => {});
+  let applied = false;
+  const callbacks = {
+    onText: (t) => send("agent:text", t),
+    onTool: (name, _input, id) => send("agent:tool", { name, id }),
+    onToolResult: (id, name, out) => send("agent:toolresult", {
+      id, name, error: !!out.error, image: !!out.image, text: out.image ? "" : String(out.text).slice(0, 120),
+    }),
+    onApplyCss: async (css) => {
+      if (appKey) {
+        await putApp(appKey, { lastCss: css, lastPrompt: prompt, autoReapply: true });
+        lastCss[appKey] = css;
+      }
+      applied = true;
+    },
   };
 
   try {
@@ -354,11 +362,7 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
       text = await runAgent(
         { prompt, port: p, target: target || null },
         settings,
-        {
-          onText: (t) => send("agent:text", t),
-          onTool: (name, input) => { if (name === "apply_css") onApply(input?.css); send("agent:tool", { name, hasCss: !!input?.css }); },
-          onToolResult: (_id, name, out) => send("agent:toolresult", { name, image: !!out.image, text: out.image ? "" : String(out.text).slice(0, 120) }),
-        },
+        callbacks,
         abort.signal,
       );
     } else {
@@ -370,10 +374,7 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
         const r = await runLocal(
           { engine: settings.engine, prompt, port: p, target: target || null, resume, workRoot },
           {
-            onText: (t) => send("agent:text", t),
-            onTool: (name, input) => send("agent:tool", { name, hasCss: !!input?.css }),
-            onToolResult: (_id, name, out) => send("agent:toolresult", { name: name || "", image: !!out.image, text: out.image ? "" : String(out.text || "").slice(0, 120) }),
-            onApplyCss: onApply,
+            ...callbacks,
             onSession: (id) => { if (appKey) setCcSession(appKey, id, settings.engine).catch(() => {}); },
           },
           abort.signal,
@@ -385,10 +386,10 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
         throw err;
       }
     }
-    return { ok: true, text };
+    return { ok: true, text, applied };
   } catch (err) {
-    if (abort.signal.aborted) return { ok: false, canceled: true, error: "已停止" };
-    return { ok: false, error: err.message };
+    if (abort.signal.aborted) return { ok: false, canceled: true, error: "已停止", applied };
+    return { ok: false, error: err.message, applied };
   } finally {
     if (agentAbort === abort) agentAbort = null;
   }

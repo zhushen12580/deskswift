@@ -291,7 +291,8 @@ async function styleTarget(target, css) {
       await send("Page.enable");
       await send("Page.addScriptToEvaluateOnNewDocument", { source });
     }
-    await send("Runtime.evaluate", { expression: source });
+    const { exceptionDetails } = await send("Runtime.evaluate", { expression: source });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
     styleSessions.get(url)?.close();
     if (css) {
       styleSessions.set(url, ws);
@@ -317,12 +318,15 @@ async function getInjectedCss(port, filter) {
     (await send("Runtime.evaluate", { expression: `(document.getElementById(${JSON.stringify(STYLE_ID)})||{}).textContent||""`, returnByValue: true })).result?.value || "");
 }
 
-// 给该端口上所有窗口都注入（软件多窗口时，比如播放器的歌词窗，一起换）。css 为空串=全部清除。
-async function applyCSSAll(port, css) {
+// 确认请求发起时的窗口仍在此端口，避免程序退出后把样式写进刚接管端口的另一程序。
+async function applyCSSAll(port, css, targetId = null) {
   const targets = await listTargets(port);
   if (!targets.length) throw new Error("没有可注入的页面目标（软件可能还没开出窗口）。");
+  const main = targetId ? targets.find((t) => t.id === targetId) : targets[0];
+  if (!main) throw new Error("原窗口已关闭或调试端口已变更，请重新选择软件。");
+  await styleTarget(main, css);
   for (const t of targets) {
-    try { await styleTarget(t, css); } catch (e) { if (t === targets[0]) throw e; } // 主窗失败才算失败
+    if (t !== main) await styleTarget(t, css).catch(() => {}); // 附属窗口仍尽力同步
   }
   return targets.length;
 }

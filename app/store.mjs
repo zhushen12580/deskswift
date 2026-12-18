@@ -1,7 +1,7 @@
 // 持久化（主进程）：userData/data.json。存风格技能库 + 每软件记录。
 // 每软件记录（多会话）：{ name, exe, lastCss, lastPrompt, autoReapply, pinnedPort, activeSession,
 //   sessions:[{id,title,messages:[{role,text,after?}],ccSession,ccEngine}] }
-// 皮肤(lastCss/autoReapply)按软件算；会话只是不同对话线。appKey 由目标 url 派生，跨重启稳定。
+// 皮肤按软件存储。新 appKey 来自 exe 完整路径，旧 URL 键仅由同一路径的软件复用。
 // exe 记下来后软件没在运行也能列在左栏并一键启动。技能：{ id, name, prompt, css:{appKey: css} }。
 import { app } from "electron";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
@@ -30,11 +30,10 @@ const titleFrom = (msgs, fallback) => {
 // 归一化到多会话结构（含旧单会话格式迁移）。
 function normalize(rec) {
   if (rec && Array.isArray(rec.sessions)) return rec;
-  const old = rec || {};
+  const { session, ccSession, ccEngine, ...fields } = rec || {};
   return {
-    lastCss: old.lastCss,
-    autoReapply: old.autoReapply,
-    sessions: [{ id: "s1", title: titleFrom(old.session, "会话 1"), messages: old.session || [], ccSession: old.ccSession || null, ccEngine: old.ccEngine || null }],
+    ...fields,
+    sessions: [{ id: "s1", title: titleFrom(session, "会话 1"), messages: session || [], ccSession: ccSession || null, ccEngine: ccEngine || null }],
     activeSession: "s1",
   };
 }

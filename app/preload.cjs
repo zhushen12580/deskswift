@@ -18,9 +18,9 @@ contextBridge.exposeInMainWorld("deskswift", {
   runAgent: (args) => ipcRenderer.invoke("agent:run", args),
   cancelAgent: () => ipcRenderer.invoke("agent:cancel"),
   shot: (port, target) => ipcRenderer.invoke("app:shot", port, target),
-  clearStyles: (port, appKey, disableAuto) => ipcRenderer.invoke("app:clear", port, appKey, disableAuto),
-  reapplyStyles: (port, appKey) => ipcRenderer.invoke("app:reapply", port, appKey),
-  applyCss: (port, appKey, css, prompt) => ipcRenderer.invoke("app:applyCss", port, appKey, css, prompt), // 技能缓存直接套用
+  clearStyles: (port, appKey, disableAuto, target) => ipcRenderer.invoke("app:clear", port, appKey, disableAuto, target),
+  reapplyStyles: (port, appKey, target) => ipcRenderer.invoke("app:reapply", port, appKey, target),
+  applyCss: (port, appKey, css, prompt, target) => ipcRenderer.invoke("app:applyCss", port, appKey, css, prompt, target), // 技能缓存直接套用
   // C6 引擎探测
   detectEngines: () => ipcRenderer.invoke("engine:detect"),
   // C5 持久化

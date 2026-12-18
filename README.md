@@ -2,13 +2,22 @@
 
 用一句话给 Windows 桌面应用换肤。选中 draw.io、Obsidian 等应用，描述想要的配色和细节，DeskSwift 会读取界面结构、生成 CSS 并应用到窗口。你可以对比前后效果，继续微调，或一键还原。
 
-**[下载 Windows x64 安装包 · v0.1.1](https://github.com/zhushen12580/deskswift/releases/download/v0.1.1/DeskSwift-Setup-0.1.1-x64.exe)**　·　[发布说明与 SHA-256 校验值](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.1)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
+**[下载 Windows x64 安装包 · v0.1.2](https://github.com/zhushen12580/deskswift/releases/download/v0.1.2/DeskSwift-Setup-0.1.2-x64.exe)**　·　[发布说明](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.2)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
 
-安装包约 84.9 MiB，尚未进行代码签名。安装版无需单独安装 Node.js。
+安装包约 84.9 MiB，尚未进行代码签名，无需单独安装 Node.js。升级前请先从系统托盘菜单退出 DeskSwift，再运行安装包。
+
+SHA-256 校验值为 `4122c91ce3c1091c5a7de9380708938d88e594c16e03051171be74021250fbaf`。
 
 ![DeskSwift 客户端示例，选中 draw.io 后点击「现代墨水屏」，输入框已填入风格描述](docs/desktop.png)
 
 *上图使用示例数据，展示为 draw.io 选择「现代墨水屏」预设后的界面。*
+
+## v0.1.2 修复了什么
+
+- 同时启动多个软件时，DeskSwift 会分别预留调试端口，并核对端口所属的程序。
+- 不同软件即使打开相同的页面地址，也会各自保存皮肤和会话。程序路径一致时，旧版记录和技能缓存可以继续使用。
+- 不同目录里有同名的 `.exe` 时，启动和重启会按完整路径匹配进程。
+- 换肤时如果原窗口已关闭或样式注入失败，界面会提示失败，并保留上一次成功的皮肤。
 
 ## 第一次换肤
 
@@ -89,6 +98,6 @@ npm test
 npm start
 ```
 
-`npm test` 会检查应用框架识别，并在隔离的 Electron 窗口里验证换肤、替换及还原后的刷新行为。运行 `npm run dist` 可在 `dist/` 目录生成 Windows x64 安装包。
+`npm test` 会检查应用框架识别，并在隔离的 Electron 窗口里验证换肤、刷新、还原、相同 URL 的应用能否独立保存记录，以及注入失败时能否保留原有皮肤。在 Windows 上还会检查同名程序识别和并发启动端口分配。测试使用模拟模型响应，无需登录。运行 `npm run dist` 可在 `dist/` 目录生成 Windows x64 安装包。
 
 如果遇到兼容性问题，请在 [Issues](https://github.com/zhushen12580/deskswift/issues) 中注明 DeskSwift 版本、目标应用及版本、复现步骤和实际结果。附图前请遮住个人信息。

@@ -37,6 +37,10 @@ if (!process.versions.electron) {
       await loaded;
       assert.equal(await color(), value || original, "刷新应保留当前皮肤或已还原的原样");
     }
+    // CDP 能返回正常响应，但页面执行注入脚本时仍可能抛异常。
+    await page.executeJavaScript('document.getElementById = () => { throw new Error("test injection failure"); }; void 0');
+    await assert.rejects(applyCSSAll(port, ".sample { color: red; }"), /test injection failure/);
+    assert.equal(await color(), original);
     console.log("refresh ok");
     app.exit(0);
   }).catch((e) => { console.error(e); app.exit(1); });

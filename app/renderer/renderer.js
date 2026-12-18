@@ -6,7 +6,7 @@ const icons = () => { try { window.lucide && lucide.createIcons(); } catch {} };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const SCAN_PORTS = Array.from({ length: 19 }, (_, i) => 9222 + i); // 9222–9240，与主进程 freePort 范围一致
+const SCAN_PORTS = Array.from({ length: 19 }, (_, i) => 9222 + i); // 9222–9240，与主进程 reservePort 范围一致
 const TOOL = {
   get_structure: ["list-tree", "读取界面结构", "正在读取界面结构"],
   apply_css: ["palette", "生成并注入样式", "正在生成并注入样式"],
@@ -36,7 +36,6 @@ const DEFAULT_BASE = "https://api.anthropic.com/v1", DEFAULT_MODEL = "claude-son
 const state = {
   apps: [],               // 左栏条目（运行中 + 记过 exe 的），见 buildApps
   records: {},            // appKey -> store 记录
-  info: {},               // appKey -> { exe, name, icon }（运行中软件按端口反查进程）
   icons: {},              // exe -> 图标 dataURL / null
   active: null,           // 选中的 appKey
   running: false, compareOn: false, hasStyle: false,
@@ -50,7 +49,13 @@ const icoHtml = (dataUrl) => dataUrl ? `<img class="app-ico-img" src="${dataUrl}
 const cur = () => state.apps.find((a) => a.key === state.active) || null;
 // 首启默认优先已登录的本机引擎（免 Key），没有再退回 API Key
 const bestEngine = () => (state.engines["claude-code"]?.loggedIn ? "claude-code" : state.engines.codex?.loggedIn ? "codex" : "api");
-const keyOf = (url, port) => (url ? url.split(/[?#]/)[0] : "") || ("port-" + port);
+const exePath = (exe) => exe.replace(/\//g, "\\").toLowerCase();
+// 只有 exe 一致才能复用旧 URL 键，避免搬动会话、技能 CSS 和固定端口。
+function keyOf(exe) {
+  const path = exePath(exe), key = "exe:" + path;
+  if (state.records[key]) return key;
+  return Object.keys(state.records).find((k) => exePath(state.records[k]?.exe || "") === path) || key;
+}
 // 页面标题/进程名都没有时的兜底名：file:// 取应用目录名，app:// / http:// 取主机名
 function prettyName(url, port) {
   try {
@@ -94,13 +99,11 @@ function buildApps(running) {
     if (!rec) continue;
     const base = map.get(key);
     if (!base && !rec.exe) continue; // 没记 exe 又没在跑：启动不了，不列
-    map.set(key, { ...(base || { key, running: false }), exe: rec.exe, recName: rec.name, lastCss: rec.lastCss, skinName: rec.skinName || shortPrompt(rec.lastPrompt || (rec.lastCss ? lastUserText(rec) : "")), pinnedPort: rec.pinnedPort });
+    map.set(key, { ...(base || { key, running: false }), exe: base?.exe || rec.exe, recName: rec.name, lastCss: rec.lastCss, skinName: rec.skinName || shortPrompt(rec.lastPrompt || (rec.lastCss ? lastUserText(rec) : "")), pinnedPort: rec.pinnedPort });
   }
   const list = [...map.values()];
   for (const a of list) {
-    const info = state.info[a.key];
-    if (!a.exe && info && info.exe) a.exe = info.exe;
-    a.name = a.recName || (info && info.name) || (a.running ? (a.title || prettyName(a.url, a.port)) : "未知软件");
+    a.name = a.recName || a.name || (a.running ? (a.title || prettyName(a.url, a.port)) : "未知软件");
     a.icon = (a.exe && state.icons[a.exe]) || null;
   }
   list.sort((x, y) => (y.running - x.running) || x.name.localeCompare(y.name, "zh"));
@@ -118,7 +121,18 @@ async function doScan(force) {
   const results = await Promise.all(SCAN_PORTS.map(async (port) => {
     try {
       const r = await window.deskswift.listTargets(port);
-      if (r.ok && r.targets.length) { const t = r.targets[0]; return { key: keyOf(t.url, port), port, target: t.id, url: t.url || "", title: t.title || "" }; }
+      if (!r.ok || !r.targets[0]?.id) return null;
+      const t = r.targets[0];
+      const known = state.apps.find((a) => a.running && a.port === port && a.target === t.id);
+      if (known) return known;
+      // 新窗口必须先确定端口属于哪个程序，不能按页面地址猜测并自动套用皮肤。
+      const info = await window.deskswift.getAppInfo(port);
+      if (!info.ok || !info.exe) return null;
+      const { exe, name, icon } = info;
+      const key = keyOf(exe);
+      if (icon) state.icons[exe] = icon;
+      if (!state.records[key]?.exe) state.records[key] = await window.deskswift.patchApp(key, { exe, name });
+      return { key, exe, name, port, target: t.id, url: t.url || "", title: t.title || "" };
     } catch {}
     return null;
   }));
@@ -133,26 +147,9 @@ async function doScan(force) {
     if (!cur()) state.active = state.apps[0]?.key || null;
     renderApps(); renderBanner(); updateButtons();
     if (!hadActive) { if (cur()) loadAppSession(); else renderNoApp(); }
-    fetchInfo(running).then(fetchIcons);
+    fetchIcons();
   }
   await autoReapplyAll();
-}
-// 运行中软件：端口 → 进程 → exe/产品名/图标，并把 name/exe 记进 store（以后没在跑也能列出、一键启动）
-async function fetchInfo(running) {
-  let changed = false;
-  await Promise.all(running.map(async (r) => {
-    if (state.info[r.key]) return;
-    const i = await window.deskswift.getAppInfo(r.port).catch(() => null);
-    if (!i || !i.ok) return;
-    state.info[r.key] = i; changed = true;
-    if (i.exe && i.icon) state.icons[i.exe] = i.icon;
-    const rec = state.records[r.key];
-    const patch = {};
-    if (!rec || !rec.name) patch.name = i.name;
-    if (!rec || !rec.exe) patch.exe = i.exe;
-    if (Object.keys(patch).length) state.records[r.key] = await window.deskswift.patchApp(r.key, patch);
-  }));
-  if (changed) { state.apps = buildApps(runningApps()); renderApps(); renderBanner(); updateButtons(); }
 }
 async function fetchIcons() {
   let changed = false;
@@ -171,7 +168,7 @@ async function autoReapplyAll() {
     const rec = state.records[a.key];
     if (!rec || !rec.autoReapply || !rec.lastCss) continue;
     state.autoApplied.add(a.key);
-    const r = await window.deskswift.reapplyStyles(a.port, a.key);
+    const r = await window.deskswift.reapplyStyles(a.port, a.key, a.target);
     if (r.ok && r.had) { state.themed.add(a.key); renderApps(); updateButtons(); toast(`${a.name}：已自动套回上次皮肤`); }
     else state.autoApplied.delete(a.key);
   }
@@ -217,7 +214,7 @@ async function removeAppUI(key) {
   const a = state.apps.find((x) => x.key === key); if (!a) return;
   if (!confirm(`从列表移除「${a.name}」？它的皮肤记录和会话会一起删掉。`)) return;
   await window.deskswift.deleteApp(key);
-  delete state.records[key]; delete state.info[key];
+  delete state.records[key];
   if (state.active === key) state.active = null;
   await scanApps(true);
 }
@@ -244,14 +241,15 @@ async function launchFromRail(a) {
       if (!confirm(`${a.name} 正在后台运行，但没开调试端口，注入不进去。\n要关掉它当前的窗口、再带调试端口重新启动吗？未保存的内容可能丢失。`)) return;
       r = (await window.deskswift.restartAndLaunch(a.exe, a.pinnedPort)) || {};
     }
-    if (r.ok) await waitForPort(r.port); else toast(failText(r));
+    if (r.ok) await waitForPort(r); else toast(failText(r));
   } finally { state.launching.delete(a.key); renderBanner(); }
 }
 // 新软件窗口刚开，页面要一会儿才出现在调试端口：轮询到它进左栏
-async function waitForPort(port) {
+async function waitForPort({ port, exe }) {
   for (let k = 0; k < 15; k++) {
     await scanApps(true);
-    if (state.apps.some((x) => x.running && x.port === port)) return true;
+    const a = state.apps.find((x) => x.running && x.port === port);
+    if (a && exePath(a.exe) === exePath(exe)) return a;
     await sleep(700);
   }
   toast("已启动，但还没出现在左栏，稍等一下");
@@ -364,9 +362,11 @@ function addTool(a, name) {
   a.appendChild(row); icons(); scrollDown();
   return row;
 }
-function finishTool(row, summary) {
+function finishTool(row, result) {
   const st = row.querySelector(".st");
-  st.className = "st done"; st.innerHTML = `<i data-lucide="check"></i>`;
+  st.className = result.error ? "st err" : "st done";
+  st.innerHTML = `<i data-lucide="${result.error ? "x" : "check"}"></i>`;
+  const summary = result.error ? result.text : toolSummary(result.name, result.text);
   row.querySelector(".sum").textContent = summary ? "· " + summary : "";
   icons(); scrollDown();
 }
@@ -377,7 +377,13 @@ function startStatus(bubble, appName) {
   const tick = () => { el.innerHTML = `<span class="spin"></span>${esc(phase)} · 已用 ${Math.round((Date.now() - t0) / 1000)} 秒`; };
   tick(); bubble.appendChild(el); scrollDown();
   const timer = setInterval(tick, 1000);
-  const api = { set: (p) => { phase = p; tick(); bubble.appendChild(el); scrollDown(); }, done: () => { clearInterval(timer); el.remove(); if (currentStatus === api) currentStatus = null; } };
+  const api = {
+    set: (p) => {
+      if (currentStatus !== api) return; // 已收到最终结果，迟到的 IPC 事件不能重新挂上进度条
+      phase = p; tick(); bubble.appendChild(el); scrollDown();
+    },
+    done: () => { clearInterval(timer); el.remove(); if (currentStatus === api) currentStatus = null; },
+  };
   currentStatus = api;
   return api;
 }
@@ -582,7 +588,7 @@ function showSkillBar(s, css) {
   $("skillRegen").addEventListener("click", hideSkillBar);
   $("skillApply").addEventListener("click", async () => {
     const a = cur(); if (!a || !a.running) return hideSkillBar();
-    const r = await window.deskswift.applyCss(a.port, a.key, css, s.prompt);
+    const r = await window.deskswift.applyCss(a.port, a.key, css, s.prompt, a.target);
     hideSkillBar();
     if (!r.ok) return toast("套用失败：" + r.error);
     state.themed.add(a.key); state.autoApplied.add(a.key);
@@ -612,18 +618,21 @@ function updateButtons() {
 $("btnRestore").addEventListener("click", async () => {
   const a = cur(); if (!a || !state.hasStyle) return;
   if (!confirm(`清掉「${a.name}」注入的样式，并停止下次自动套回？`)) return;
-  await window.deskswift.clearStyles(a.port, a.key, true); // disableAuto：关掉 C7 自动重应用
+  const r = await window.deskswift.clearStyles(a.port, a.key, true, a.target);
+  if (!r.ok) return toast("还原失败：" + r.error);
   state.records[a.key] = { ...state.records[a.key], autoReapply: false }; // 先同步改本地，免得 3 秒扫描在刷新前又套回去
   state.autoApplied.delete(a.key); state.themed.delete(a.key); state.compareOn = false;
   await refreshRecords(); renderApps(); updateButtons();
 });
 $("btnCompare").addEventListener("click", async () => {
   const a = cur(); if (!a || !state.hasStyle) return;
-  if (state.compareOn) { await window.deskswift.reapplyStyles(a.port, a.key); state.compareOn = false; }
-  else { await window.deskswift.clearStyles(a.port, a.key, false); state.compareOn = true; }
+  const r = state.compareOn ? await window.deskswift.reapplyStyles(a.port, a.key, a.target)
+    : await window.deskswift.clearStyles(a.port, a.key, false, a.target);
+  if (!r.ok) return toast("对比失败：" + r.error);
+  state.compareOn = !state.compareOn;
   updateButtons();
 });
-// ponytail: 没在跑时按 key 哈希挑个端口，撞车就靠 launch 时 freePort 兜底
+// ponytail: 没在跑时按 key 哈希挑个端口，撞车就靠 launch 时 reservePort 兜底
 const hashPort = (key) => 9223 + [...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 17;
 $("btnPin").addEventListener("click", async () => {
   const a = cur(); if (!a || !a.exe) return;
@@ -653,7 +662,6 @@ async function send() {
   if (!app.running) return toast("它没在运行，先点上面的「启动」");
   hideSkillBar();
   const key = app.key;
-  state.lastPrompt = prompt;
 
   addUser(prompt);
   $("input").value = "";
@@ -666,15 +674,21 @@ async function send() {
   try { const r = await window.deskswift.shot(app.port, app.target); if (r.ok) before = "data:image/png;base64," + r.data; } catch {}
   if (stopRequested) { status.done(); addNote(bubble, "已停止"); setRunning(false); return; } // 截「换肤前」期间就点了停止：AI 还没启动，直接收尾
 
-  let pendingTool = null, applied = false;
+  const pendingTools = new Map();
   const unsub = window.deskswift.onAgentEvent((ch, p) => {
     if (ch === "agent:text") { addText(bubble, p); status.set("正在整理结果"); }
-    else if (ch === "agent:tool") { pendingTool = addTool(bubble, p.name); status.set((TOOL[p.name] || [])[2] || "正在处理"); if (p.name === "apply_css") applied = true; }
-    else if (ch === "agent:toolresult") { if (pendingTool) { finishTool(pendingTool, toolSummary(p.name, p.text)); pendingTool = null; } status.set("正在思考下一步"); }
+    else if (ch === "agent:tool") { pendingTools.set(p.id, addTool(bubble, p.name)); status.set((TOOL[p.name] || [])[2] || "正在处理"); }
+    else if (ch === "agent:toolresult") {
+      const row = pendingTools.get(p.id);
+      if (row) finishTool(row, p);
+      pendingTools.delete(p.id);
+      status.set("正在思考下一步");
+    }
   });
 
   try {
     const res = await window.deskswift.runAgent({ prompt, port: app.port, target: app.target, appKey: key });
+    const applied = res.applied;
     status.done();
     // 皮肤名取当前会话标题（标题来自这条会话的第一句，用户改过名就用改后的），微调指令不会把它冲掉
     if (applied) await window.deskswift.patchApp(key, { skinName: shortPrompt($("sessionTabs").querySelector(".sess-tab.on .sess-title")?.textContent) || shortPrompt(prompt) });
@@ -685,6 +699,7 @@ async function send() {
       const finalText = res.text || "";
       let afterThumb = null;
       if (applied) {
+        state.lastPrompt = prompt;
         state.themed.add(key); state.autoApplied.add(key);
         let after = null;
         try { const r = await window.deskswift.shot(app.port, app.target); if (r.ok) after = "data:image/png;base64," + r.data; } catch {}
@@ -694,7 +709,7 @@ async function send() {
       }
       if (finalText || afterThumb) await window.deskswift.appendSession(key, { role: "assistant", text: finalText, ...(afterThumb ? { after: afterThumb } : {}) });
       await refreshRecords();
-      await cacheSkillCss(prompt, key);
+      if (applied) await cacheSkillCss(prompt, key);
     }
   } catch (e) {
     status.done();
@@ -738,8 +753,10 @@ async function backfillExe() {
   let changed = false;
   for (const [key, rec] of Object.entries(state.records)) {
     if (!rec || rec.exe || !rec.name) continue;
-    const hit = installedApps.find((a) => a.name === rec.name);
-    if (!hit) continue;
+    const matches = installedApps.filter((a) => a.name === rec.name);
+    if (matches.length !== 1) continue;
+    const [hit] = matches;
+    if (state.records[keyOf(hit.exe)]) continue;
     state.records[key] = await window.deskswift.patchApp(key, { exe: hit.exe });
     changed = true;
   }
@@ -805,10 +822,9 @@ async function selectAppFresh(key) {
 // 启动/探测成功后：等它出现在左栏 → 记下名字和 exe → 切过去开干净会话
 async function finishAdd(r, name) {
   $("addModal").classList.add("hidden");
-  if (!(await waitForPort(r.port))) return;
-  const a = state.apps.find((x) => x.running && x.port === r.port);
-  const patch = { exe: r.exe }; if (name) patch.name = name;
-  state.records[a.key] = await window.deskswift.patchApp(a.key, patch);
+  const a = await waitForPort(r);
+  if (!a) return;
+  if (name) state.records[a.key] = await window.deskswift.patchApp(a.key, { name });
   state.apps = buildApps(runningApps());
   await selectAppFresh(a.key);
   toast(`已切到 ${cur().name}，直接说想要的风格吧`);

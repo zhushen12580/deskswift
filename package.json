@@ -1,14 +1,14 @@
 {
   "name": "deskswift",
   "productName": "deskswift",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "一句话给任何桌面软件换肤（CLI + 内置 Agent 客户端）",
   "main": "app/main.js",
   "scripts": {
     "start": "npm --prefix app start",
-    "test": "node test-identify.mjs && node test-refresh.mjs",
+    "test": "node test-identify.mjs && node test-refresh.mjs && node test-desktop.mjs",
     "dist": "electron-builder --win nsis --x64"
   },
   "dependencies": {
