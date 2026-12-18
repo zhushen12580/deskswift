@@ -1,10 +1,10 @@
-# DeskSwift
+# <img src="app/icon.png" width="36" height="36" alt=""> DeskSwift
 
 用一句话给 Windows 桌面应用换肤。选中 draw.io、Obsidian 等应用，描述想要的配色和细节，DeskSwift 会读取界面结构、生成 CSS 并应用到窗口。你可以对比前后效果，继续微调，或一键还原。
 
-**[下载 Windows x64 安装包 · v0.1.0](https://github.com/zhushen12580/deskswift/releases/download/v0.1.0/DeskSwift-Setup-0.1.0-x64.exe)**　·　[发布说明与 SHA-256 校验值](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.0)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
+**[下载 Windows x64 安装包 · v0.1.1](https://github.com/zhushen12580/deskswift/releases/download/v0.1.1/DeskSwift-Setup-0.1.1-x64.exe)**　·　[发布说明与 SHA-256 校验值](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.1)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
 
-安装包约 83.4 MiB，尚未进行代码签名。安装版无需单独安装 Node.js。
+安装包约 84.9 MiB，尚未进行代码签名。安装版无需单独安装 Node.js。
 
 ![DeskSwift 客户端示例，选中 draw.io 后点击「现代墨水屏」，输入框已填入风格描述](docs/desktop.png)
 
