@@ -1,4 +1,4 @@
-// 渲染进程：左栏「我的软件」（持久：运行中的 + 记过 exe 的）→ 一句话换肤；引擎 API Key / 本机 CC·Codex；
+// 渲染进程：左栏「我的软件」（持久：运行中的 + 记过 exe 的）→ 一句话换肤；引擎 API Key / 本机 CLI；
 // 技能库（含每软件 CSS 缓存）、会话、样式持久化；每 3 秒自动扫描调试端口，软件重开自动套回皮肤。
 const $ = (id) => document.getElementById(id);
 const messages = $("messages");
@@ -29,7 +29,8 @@ const PRESETS = [
 const ENGINE_META = {
   "claude-code": { ico: "terminal", name: "本机 Claude Code", sub: "用已登录的 CC，免 API Key" },
   codex: { ico: "terminal", name: "本机 Codex", sub: "用已登录的 Codex，免 API Key" },
-  api: { ico: "key", name: "API Key（Anthropic）", sub: "没有 CC 也能用，自带 Key；支持中转站" },
+  antigravity: { ico: "terminal", name: "本机 Antigravity CLI", sub: "用 agy login 登录，免 API Key" },
+  api: { ico: "key", name: "API Key（Anthropic）", sub: "自带 Key，支持中转站" },
 };
 const DEFAULT_BASE = "https://api.anthropic.com/v1", DEFAULT_MODEL = "claude-sonnet-5-5";
 
@@ -47,7 +48,7 @@ let currentStatus = null;
 const icoHtml = (dataUrl) => dataUrl ? `<img class="app-ico-img" src="${dataUrl}">` : `<i data-lucide="app-window"></i>`;
 const cur = () => state.apps.find((a) => a.key === state.active) || null;
 // 首启默认优先已登录的本机引擎（免 Key），没有再退回 API Key
-const bestEngine = () => (state.engines["claude-code"]?.loggedIn ? "claude-code" : state.engines.codex?.loggedIn ? "codex" : "api");
+const bestEngine = () => Object.keys(ENGINE_META).find((id) => state.engines[id]?.loggedIn) || "api";
 const exePath = (exe) => exe.replace(/\//g, "\\").toLowerCase();
 // 只有 exe 一致才能复用旧 URL 键，避免搬动会话、技能 CSS 和固定端口。
 function keyOf(exe) {
@@ -491,7 +492,7 @@ function engineOptHtml(id, selected) {
     <div class="eo-main"><div class="eo-name">${m.name}</div><div class="eo-sub">${m.sub}</div></div>${pill}</div>`;
 }
 function renderEngines(container, selected, onPick) {
-  container.innerHTML = ["claude-code", "codex", "api"].map((id) => engineOptHtml(id, selected)).join("");
+  container.innerHTML = Object.keys(ENGINE_META).map((id) => engineOptHtml(id, selected)).join("");
   container.querySelectorAll(".engine-opt").forEach((el) => el.addEventListener("click", () => onPick(el.dataset.engine)));
   icons();
 }

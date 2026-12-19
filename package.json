@@ -8,7 +8,7 @@
   "main": "app/main.js",
   "scripts": {
     "start": "npm --prefix app start",
-    "test": "node test-identify.mjs && node test-refresh.mjs && node test-desktop.mjs",
+    "test": "node test-identify.mjs && node test-antigravity.mjs && node test-refresh.mjs && node test-desktop.mjs",
     "dist": "electron-builder --win nsis --x64"
   },
   "dependencies": {

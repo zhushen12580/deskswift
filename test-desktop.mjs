@@ -29,7 +29,7 @@ if (!process.versions.electron) {
   const handle = ipcMain.handle.bind(ipcMain);
   const shots = [];
   const stubs = {
-    "engine:detect": () => ({ ok: true, engines: {} }),
+    "engine:detect": () => ({ ok: true, engines: { antigravity: { installed: true, loggedIn: true } } }),
     "app:listInstalled": () => ({ ok: true, apps: [] }),
     "app:shot": ({ sender }) => { shots.shift()?.(sender); return { ok: false }; },
     "app:info": (_e, port) => ({ ok: true, exe: programs[port - 9222], name: port === 9222 ? "A" : "B" }),
@@ -94,6 +94,15 @@ if (!process.versions.electron) {
     })()`);
     await scanning;
     assert.equal(await js('!$("onboard").classList.contains("hidden")'), true, "首次引导不等端口响应");
+    await waitFor('$("onboardEngines").querySelector(".sel")?.dataset.engine === "antigravity"');
+    assert.equal(await js('$("onboardStart").disabled'), false, "本机 Antigravity 无需 API Key");
+    await js('$("onboardStart").click()');
+    await waitFor('$("onboard").classList.contains("hidden")');
+    assert.equal(await js('window.deskswift.getSettings().then(s => s.engine)'), "antigravity");
+    assert.match(await js('openSettings(); $("engineOpts").querySelector(".sel").textContent'), /Antigravity CLI.*已登录/);
+    await js('$("engineOpts").querySelector("[data-engine=api]").click()');
+    await waitFor('!$("keyfields").classList.contains("hidden")');
+    await js('$("settingsClose").click()');
     assert.equal(await js("Promise.race([scanApps(true).then(() => true), sleep(2500).then(() => false)])"), true, "慢端口不能卡住整轮扫描");
     slow.close();
     slow.closeAllConnections();

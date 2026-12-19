@@ -82,7 +82,7 @@ function killChild(child, useShell) {
  * 启动 CLI，把 stdout 的每行 JSON 经 mapEvent 转为 EngineEvent 流。
  * 非零退出且没有产生过 error 事件时，用 stderr 补一个 error 事件。
  */
-export function streamCli({ name, args, cwd, env, stdin, mapEvent, cleanup, resolve = true }) {
+export function streamCli({ name, args, cwd, env, stdin, mapEvent, cleanup, resolve = true, interactive = false }) {
   let child = null;
   let exited = false;
   let killed = false;
@@ -102,7 +102,8 @@ export function streamCli({ name, args, cwd, env, stdin, mapEvent, cleanup, reso
         useShell = true;
       }
       child.stdin.on("error", () => {}); // 进程提前退出时写 stdin 会 EPIPE
-      child.stdin.end(stdin);
+      if (interactive) child.stdin.write(stdin); // ACP 还需回复后续的 JSON-RPC 请求
+      else child.stdin.end(stdin);
       let stderr = "";
       child.stderr.on("data", (c) => (stderr += c));
       const exit = new Promise((done) => {
@@ -123,7 +124,7 @@ export function streamCli({ name, args, cwd, env, stdin, mapEvent, cleanup, reso
         } catch {
           continue; // 非 JSON 日志行
         }
-        for (const ev of mapEvent(raw)) {
+        for (const ev of mapEvent(raw, child.stdin)) {
           if (ev.type === "error") sawError = true;
           yield ev;
         }
@@ -134,6 +135,8 @@ export function streamCli({ name, args, cwd, env, stdin, mapEvent, cleanup, reso
       } else if (code !== 0 && !sawError) {
         const message = (spawnError?.message || stderr).trim().slice(-2000) || `${name} exited with code ${code}`;
         yield { type: "error", code: classifyError(message), message };
+      } else if (interactive && !child.stdin.writableEnded && !sawError && !killed) {
+        yield { type: "error", code: "LOCAL_ENGINE_ERROR", message: `${name} 在回复完成前退出。` };
       }
     } finally {
       // Kill child if it hasn't exited yet (consumer break, throw, etc.)

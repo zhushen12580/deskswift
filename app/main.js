@@ -283,7 +283,7 @@ ipcMain.handle("settings:set", async (_e, patch) => {
   return s;
 });
 
-// C6：探测本机 CC / Codex 是否可用（安装 + 登录）
+// C6：探测本机 CLI 是否可用（安装 + 登录）
 ipcMain.handle("engine:detect", async () => {
   try { return { ok: true, engines: await detectEngines() }; }
   catch (e) { return { ok: false, error: e.message }; }
@@ -357,7 +357,7 @@ ipcMain.handle("app:applyCss", async (_e, port, appKey, css, prompt, target) => 
   }
 });
 
-// C2/C6：跑内置 Agent（API Key 引擎）或本机 CC/Codex 引擎，过程事件推给渲染进程
+// C2/C6：跑内置 Agent（API Key 引擎）或本机 CLI 引擎，过程事件推给渲染进程
 ipcMain.handle("agent:cancel", () => { agentAbort?.abort(); return true; });
 ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey, sessionId }) => {
   const p = Number(port) || 9222;
@@ -389,7 +389,7 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey, sessionId 
     abort.signal.throwIfAborted();
     let text;
     if (settings.engine === "api") {
-      if (!settings.apiKey) return { ok: false, error: "未设置 API Key：在设置里填写，或切到本机 CC/Codex 引擎（免 Key）。" };
+      if (!settings.apiKey) return { ok: false, error: "未设置 API Key：在设置里填写，或切到已登录的本机 CLI 引擎。" };
       text = await runAgent(
         { prompt, port: p, target: target || null },
         settings,
@@ -397,7 +397,7 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey, sessionId 
         abort.signal,
       );
     } else {
-      // 本机 CC / Codex（免 Key）：CC 自己跑 agent loop，工具经 MCP 打回主进程
+      // 本机 CLI 自己跑 agent loop，工具经 MCP 打回主进程
       const sess = await getActiveSession(appKey, sessionId);
       const resume = sess?.ccSession && sess?.ccEngine === settings.engine ? sess.ccSession : null;
       const workRoot = path.join(app.getPath("userData"), "engines");
