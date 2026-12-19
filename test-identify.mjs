@@ -1,8 +1,10 @@
 // 自检：identifyDir 的目录判定（node test-identify.mjs，全过打印 ok）
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { identifyDir } from "./deskswift.mjs";
 
 const root = mkdtempSync(path.join(tmpdir(), "ds-id-"));
@@ -29,6 +31,12 @@ try {
   assert.equal(await identifyDir(dir("shared")), null, "公共目录不能把旁边软件当成内核");
   assert.equal((await identifyDir(dir("game"))).fw, "anticheat");
   assert.equal(await identifyDir(dir("nope")), null);
+  // 14：目录有 Electron 标记，指定的程序已被移走。
+  const cli = fileURLToPath(new URL("./deskswift.mjs", import.meta.url));
+  const missing = spawnSync(process.execPath, [cli, "launch", dir("electron/missing.exe")], { encoding: "utf8", timeout: 5000 });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /^错误: .*missing\.exe/);
+  assert.doesNotMatch(missing.stderr, /Unhandled|\n\s+at /);
   console.log("ok");
 } finally {
   rmSync(root, { recursive: true, force: true });

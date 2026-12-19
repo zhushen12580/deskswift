@@ -12,7 +12,7 @@ contextBridge.exposeInMainWorld("deskswift", {
   restartAndLaunch: (exe, preferPort) => ipcRenderer.invoke("app:restartAndLaunch", exe, preferPort || 0),
   getAppInfo: (port) => ipcRenderer.invoke("app:info", port), // 端口→进程→exe/产品名/图标
   getIcon: (exe) => ipcRenderer.invoke("app:icon", exe),
-  pinShortcut: (exe, port) => ipcRenderer.invoke("app:pinShortcut", exe, port || 0), // 改写快捷方式参数；port=0 取消
+  pinShortcut: (exe, port, pinnedPort) => ipcRenderer.invoke("app:pinShortcut", exe, port || 0, pinnedPort), // 取消时只处理原固定端口
   getSettings: () => ipcRenderer.invoke("settings:get"),
   setSettings: (patch) => ipcRenderer.invoke("settings:set", patch),
   runAgent: (args) => ipcRenderer.invoke("agent:run", args),

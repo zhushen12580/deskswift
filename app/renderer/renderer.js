@@ -38,11 +38,10 @@ const state = {
   records: {},            // appKey -> store 记录
   icons: {},              // exe -> 图标 dataURL / null
   active: null,           // 选中的 appKey
-  running: false, compareOn: false, hasStyle: false,
-  themed: new Set(),      // 本次客户端会话里确认注入过样式的 appKey
-  autoApplied: new Set(), // C7：已自动重应用过的 appKey（软件消失再出现=重启，会重触发）
+  running: false, comparing: new Set(), hasStyle: false,
+  themed: new Map(),      // appKey -> 上次成功套用时的窗口 ID
   launching: new Set(),
-  settings: null, engines: {}, skills: [], lastPrompt: "", pendEngine: "api", pickedEngine: false,
+  settings: null, engines: {}, skills: [], pendEngine: "api", pickedEngine: false,
 };
 let currentStatus = null;
 const icoHtml = (dataUrl) => dataUrl ? `<img class="app-ico-img" src="${dataUrl}">` : `<i data-lucide="app-window"></i>`;
@@ -122,9 +121,10 @@ async function doScan(force) {
     try {
       const r = await window.deskswift.listTargets(port);
       if (!r.ok || !r.targets[0]?.id) return null;
+      const targetIds = r.targets.map((t) => t.id);
+      const known = state.apps.find((a) => a.running && a.port === port && targetIds.includes(a.target));
+      if (known) return { ...known, targetIds }; // 排序改变时保留原主窗
       const t = r.targets[0];
-      const known = state.apps.find((a) => a.running && a.port === port && a.target === t.id);
-      if (known) return known;
       // 新窗口必须先确定端口属于哪个程序，不能按页面地址猜测并自动套用皮肤。
       const info = await window.deskswift.getAppInfo(port);
       if (!info.ok || !info.exe) return null;
@@ -132,16 +132,19 @@ async function doScan(force) {
       const key = keyOf(exe);
       if (icon) state.icons[exe] = icon;
       if (!state.records[key]?.exe) state.records[key] = await window.deskswift.patchApp(key, { exe, name });
-      return { key, exe, name, port, target: t.id, url: t.url || "", title: t.title || "" };
+      return { key, exe, name, port, target: t.id, targetIds, url: t.url || "", title: t.title || "" };
     } catch {}
     return null;
   }));
   const running = results.filter(Boolean);
-  const sig = running.map((r) => r.key + ":" + r.port).join("|");
+  const sig = running.map((r) => r.key + ":" + r.port + ":" + r.target).join("|");
   const changed = force || sig !== lastSig;
   lastSig = sig;
   state.apps = buildApps(running);
-  for (const k of [...state.autoApplied]) if (!running.some((r) => r.key === k)) { state.autoApplied.delete(k); state.themed.delete(k); } // 消失=退出了，注入的样式也没了
+  for (const [key, ids] of state.themed) {
+    if (running.some((r) => r.key === key && r.targetIds.some((id) => ids.includes(id)))) continue;
+    state.themed.delete(key); state.comparing.delete(key);
+  }
   if (changed) {
     const hadActive = !!cur();
     if (!cur()) state.active = state.apps[0]?.key || null;
@@ -161,16 +164,20 @@ async function fetchIcons() {
   if (changed) { state.apps = buildApps(runningApps()); renderApps(); }
 }
 
-// C7：软件（重）出现时，若存过样式且意愿开启，自动重注入上次风格。
+// 新增或重建窗口时再套用。优先确认新窗口注入成功，失败则下次扫描重试。
 async function autoReapplyAll() {
   for (const a of state.apps) {
-    if (!a.running || state.autoApplied.has(a.key)) continue;
+    if (!a.running || state.comparing.has(a.key) || (state.running && state.active === a.key)) continue;
     const rec = state.records[a.key];
     if (!rec || !rec.autoReapply || !rec.lastCss) continue;
-    state.autoApplied.add(a.key);
-    const r = await window.deskswift.reapplyStyles(a.port, a.key, a.target);
-    if (r.ok && r.had) { state.themed.add(a.key); renderApps(); updateButtons(); toast(`${a.name}：已自动套回上次皮肤`); }
-    else state.autoApplied.delete(a.key);
+    const applied = state.themed.get(a.key);
+    const target = a.targetIds.find((id) => !applied?.includes(id));
+    if (!target) continue;
+    const r = await window.deskswift.reapplyStyles(a.port, a.key, target);
+    if (r.ok && r.had) {
+      state.themed.set(a.key, a.targetIds); renderApps(); updateButtons();
+      if (!applied) toast(`${a.name}：已自动套回上次皮肤`);
+    }
   }
 }
 
@@ -180,9 +187,10 @@ function renderApps() {
     list.innerHTML = `<div class="rail-empty">还没有软件。点下面「添加软件」，从本机已安装的软件里挑一个。</div>`;
   } else {
     list.innerHTML = state.apps.map((a) => {
-      const sel = a.key === state.active, themed = a.running && state.themed.has(a.key);
+      const sel = a.key === state.active, comparing = state.comparing.has(a.key);
+      const themed = a.running && state.themed.has(a.key) && !comparing;
       const skin = esc(a.skinName || "自定义风格");
-      const sub = a.running ? (themed ? `已生效 · ${skin}` : "运行中 · 原样") : (a.lastCss ? `未运行 · 上次：${skin}` : "未运行");
+      const sub = comparing ? "对比中 · 原样" : a.running ? (themed ? `已生效 · ${skin}` : "运行中 · 原样") : (a.lastCss ? `未运行 · 上次：${skin}` : "未运行");
       return `<div class="appitem ${sel ? "sel" : ""} ${a.running ? "" : "off"}" data-key="${esc(a.key)}">
         <div class="ico${a.icon ? " has-img" : ""}">${icoHtml(a.icon)}</div>
         <div class="meta"><div class="nm" title="${esc(a.name)}">${esc(a.name)}</div><div class="sub">${sub}</div></div>
@@ -206,14 +214,15 @@ function selectApp(key) {
   if (key === state.active) return;
   if (state.running) return toast("正在换肤，等它完成或先点停止");
   state.active = key;
-  state.compareOn = false; hideSkillBar();
+  hideSkillBar();
   renderApps(); renderBanner(); updateButtons();
   loadAppSession();
 }
 async function removeAppUI(key) {
   const a = state.apps.find((x) => x.key === key); if (!a) return;
-  if (!confirm(`从列表移除「${a.name}」？它的皮肤记录和会话会一起删掉。`)) return;
-  await window.deskswift.deleteApp(key);
+  const unpin = state.records[key]?.pinnedPort ? "将同时取消固定，恢复快捷方式。" : "";
+  if (!confirm(`从列表移除「${a.name}」？${unpin}它的皮肤记录和会话会一起删掉。`)) return;
+  if (!await window.deskswift.deleteApp(key)) return toast("取消固定失败，已保留软件记录。请检查快捷方式权限。");
   delete state.records[key];
   if (state.active === key) state.active = null;
   await scanApps(true);
@@ -225,7 +234,8 @@ function renderBanner() {
   if (!a || a.running) { b.classList.add("hidden"); return; }
   b.classList.remove("hidden");
   const launching = state.launching.has(a.key);
-  b.innerHTML = `<i data-lucide="power"></i><span>「${esc(a.name)}」没在运行。${a.lastCss ? "启动后会自动套回上次皮肤。" : ""}</span><button id="bannerLaunch" ${launching ? "disabled" : ""}>${launching ? "正在启动…" : "启动"}</button>`;
+  const auto = a.lastCss && state.records[a.key]?.autoReapply;
+  b.innerHTML = `<i data-lucide="power"></i><span>「${esc(a.name)}」没在运行。${auto ? "启动后会自动套回上次皮肤。" : ""}</span><button id="bannerLaunch" ${launching ? "disabled" : ""}>${launching ? "正在启动…" : "启动"}</button>`;
   $("bannerLaunch").addEventListener("click", () => launchFromRail(a));
   icons();
 }
@@ -425,7 +435,7 @@ function addAfterThumb(a, src) {
   a.appendChild(d); icons();
 }
 function suggestName(p) { return shortPrompt(p) || "我的风格"; }
-function addSaveSkill(a, key) {
+function addSaveSkill(a, key, prompt, css) {
   // Electron 渲染进程不支持 window.prompt()，用内联输入框起名
   const wrap = document.createElement("div");
   wrap.className = "save-skill-wrap";
@@ -436,7 +446,7 @@ function addSaveSkill(a, key) {
     wrap.innerHTML = "";
     const input = document.createElement("input");
     input.className = "skill-name-input";
-    input.value = suggestName(state.lastPrompt);
+    input.value = suggestName(prompt);
     const ok = document.createElement("button");
     ok.className = "save-skill";
     ok.innerHTML = `<i data-lucide="check"></i>存`;
@@ -444,9 +454,7 @@ function addSaveSkill(a, key) {
       const name = input.value.trim();
       if (!name) return;
       // 连这个软件上生成好的 CSS 一起存：下次对同一软件点 chip 可直接套用，不用再跑 AI
-      const rec = await window.deskswift.getAppRecord(key);
-      const css = rec && rec.lastCss ? { [key]: rec.lastCss } : {};
-      const r = await window.deskswift.saveSkill({ name, prompt: state.lastPrompt, css });
+      const r = await window.deskswift.saveSkill({ name, prompt, css: { [key]: css } });
       state.skills = r.skills; renderChips();
       wrap.innerHTML = `<span class="muted">已存入技能库「${esc(name)}」</span>`;
     };
@@ -458,11 +466,10 @@ function addSaveSkill(a, key) {
   a.appendChild(wrap); icons(); scrollDown();
 }
 // 跑完一轮：若提示词正是某个已存技能，把这个软件的 CSS 缓存进去
-async function cacheSkillCss(prompt, key) {
+async function cacheSkillCss(prompt, key, css) {
   const s = state.skills.find((x) => x.prompt === prompt);
-  const rec = state.records[key];
-  if (!s || !rec || !rec.lastCss) return;
-  const r = await window.deskswift.saveSkill({ ...s, css: { ...(s.css || {}), [key]: rec.lastCss } });
+  if (!s) return;
+  const r = await window.deskswift.saveSkill({ ...s, css: { ...(s.css || {}), [key]: css } });
   state.skills = r.skills;
 }
 
@@ -588,15 +595,16 @@ function showSkillBar(s, css) {
   $("skillRegen").addEventListener("click", hideSkillBar);
   $("skillApply").addEventListener("click", async () => {
     const a = cur(); if (!a || !a.running) return hideSkillBar();
+    const sessionId = state.records[a.key]?.activeSession;
     const r = await window.deskswift.applyCss(a.port, a.key, css, s.prompt, a.target);
     hideSkillBar();
     if (!r.ok) return toast("套用失败：" + r.error);
-    state.themed.add(a.key); state.autoApplied.add(a.key);
+    state.comparing.delete(a.key); state.themed.set(a.key, a.targetIds);
     await window.deskswift.patchApp(a.key, { skinName: s.name });
     $("input").value = "";
     clearEmpty(); addUser(`套用风格「${s.name}」`); addText(newAssistant(), "已直接套用之前生成的样式。");
-    await window.deskswift.appendSession(a.key, { role: "user", text: `套用风格「${s.name}」` });
-    await window.deskswift.appendSession(a.key, { role: "assistant", text: "已直接套用之前生成的样式。" });
+    await window.deskswift.appendSession(a.key, { sessionId, role: "user", text: `套用风格「${s.name}」` });
+    await window.deskswift.appendSession(a.key, { sessionId, role: "assistant", text: "已直接套用之前生成的样式。" });
     await refreshRecords(); renderApps(); updateButtons(); renderSessionTabsFor(a.key);
     toast(`已套用「${s.name}」`);
   });
@@ -610,27 +618,39 @@ function updateButtons() {
   state.hasStyle = !!(a && a.running && state.themed.has(a.key));
   $("btnRestore").disabled = !state.hasStyle || state.running;
   $("btnCompare").disabled = !state.hasStyle || state.running;
-  $("btnCompare").classList.toggle("on", state.compareOn);
+  $("btnCompare").classList.toggle("on", !!a && state.comparing.has(a.key));
   const rec = a && state.records[a.key];
   $("btnPin").disabled = !a || !a.exe || state.running;
   $("btnPin").classList.toggle("on", !!(rec && rec.pinnedPort));
+}
+function markRestored(key) {
+  state.records[key] = { ...state.records[key], autoReapply: false };
+  state.themed.delete(key); state.comparing.delete(key);
 }
 $("btnRestore").addEventListener("click", async () => {
   const a = cur(); if (!a || !state.hasStyle) return;
   if (!confirm(`清掉「${a.name}」注入的样式，并停止下次自动套回？`)) return;
   const r = await window.deskswift.clearStyles(a.port, a.key, true, a.target);
-  if (!r.ok) return toast("还原失败：" + r.error);
-  state.records[a.key] = { ...state.records[a.key], autoReapply: false }; // 先同步改本地，免得 3 秒扫描在刷新前又套回去
-  state.autoApplied.delete(a.key); state.themed.delete(a.key); state.compareOn = false;
+  if (!r.ok) {
+    if (!r.autoDisabled) return toast("未能停止自动套用，还原失败：" + r.error);
+    state.records[a.key] = { ...state.records[a.key], autoReapply: false };
+    renderBanner();
+    return toast("已停止自动套用，当前窗口还原失败：" + r.error);
+  }
+  markRestored(a.key);
   await refreshRecords(); renderApps(); updateButtons();
 });
 $("btnCompare").addEventListener("click", async () => {
   const a = cur(); if (!a || !state.hasStyle) return;
-  const r = state.compareOn ? await window.deskswift.reapplyStyles(a.port, a.key, a.target)
+  const comparing = state.comparing.has(a.key);
+  const r = comparing ? await window.deskswift.reapplyStyles(a.port, a.key, a.target)
     : await window.deskswift.clearStyles(a.port, a.key, false, a.target);
   if (!r.ok) return toast("对比失败：" + r.error);
-  state.compareOn = !state.compareOn;
-  updateButtons();
+  if (comparing) {
+    state.comparing.delete(a.key);
+    state.themed.set(a.key, a.targetIds);
+  } else state.comparing.add(a.key);
+  renderApps(); updateButtons();
 });
 // ponytail: 没在跑时按 key 哈希挑个端口，撞车就靠 launch 时 reservePort 兜底
 const hashPort = (key) => 9223 + [...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % 17;
@@ -638,7 +658,8 @@ $("btnPin").addEventListener("click", async () => {
   const a = cur(); if (!a || !a.exe) return;
   const rec = state.records[a.key] || {};
   if (rec.pinnedPort) {
-    const r = await window.deskswift.pinShortcut(a.exe, 0);
+    const r = await window.deskswift.pinShortcut(a.exe, 0, rec.pinnedPort);
+    if (!r.ok) return toast("取消固定失败，请检查快捷方式权限。");
     state.records[a.key] = await window.deskswift.patchApp(a.key, { pinnedPort: null });
     updateButtons();
     return toast(r.count ? `已取消固定，改回了 ${r.count} 个快捷方式` : "已取消固定");
@@ -662,10 +683,11 @@ async function send() {
   if (!app.running) return toast("它没在运行，先点上面的「启动」");
   hideSkillBar();
   const key = app.key;
+  const sessionId = state.records[key]?.activeSession;
 
   addUser(prompt);
   $("input").value = "";
-  window.deskswift.appendSession(key, { role: "user", text: prompt }).then(() => renderSessionTabsFor(key)); // 发出去就落盘，中途停止也不丢
+  window.deskswift.appendSession(key, { sessionId, role: "user", text: prompt }).then(() => renderSessionTabsFor(key)); // 发出去就落盘，中途停止也不丢
   const bubble = newAssistant();
   stopRequested = false;
   setRunning(true);
@@ -687,29 +709,31 @@ async function send() {
   });
 
   try {
-    const res = await window.deskswift.runAgent({ prompt, port: app.port, target: app.target, appKey: key });
+    const res = await window.deskswift.runAgent({ prompt, port: app.port, target: app.target, appKey: key, sessionId });
     const applied = res.applied;
     status.done();
+    if (res.cleared) markRestored(key);
     // 皮肤名取当前会话标题（标题来自这条会话的第一句，用户改过名就用改后的），微调指令不会把它冲掉
-    if (applied) await window.deskswift.patchApp(key, { skinName: shortPrompt($("sessionTabs").querySelector(".sess-tab.on .sess-title")?.textContent) || shortPrompt(prompt) });
+    if (applied) {
+      state.comparing.delete(key); state.themed.set(key, app.targetIds);
+      state.records[key] = await window.deskswift.patchApp(key, { skinName: shortPrompt($("sessionTabs").querySelector(".sess-tab.on .sess-title")?.textContent) || shortPrompt(prompt) });
+    }
     if (!res.ok) {
-      if (res.canceled) { addNote(bubble, "已停止"); if (applied) state.themed.add(key); }
+      if (res.canceled) addNote(bubble, "已停止");
       else { addError(bubble, res.error); if (/API Key/i.test(res.error)) openSettings(); }
     } else {
       const finalText = res.text || "";
       let afterThumb = null;
       if (applied) {
-        state.lastPrompt = prompt;
-        state.themed.add(key); state.autoApplied.add(key);
         let after = null;
         try { const r = await window.deskswift.shot(app.port, app.target); if (r.ok) after = "data:image/png;base64," + r.data; } catch {}
         if (before && after) await addBeforeAfter(bubble, before, after);
         if (after) afterThumb = await thumb(after, 480, 0.8);
-        addSaveSkill(bubble, key);
+        addSaveSkill(bubble, key, prompt, res.css);
       }
-      if (finalText || afterThumb) await window.deskswift.appendSession(key, { role: "assistant", text: finalText, ...(afterThumb ? { after: afterThumb } : {}) });
+      if (finalText || afterThumb) await window.deskswift.appendSession(key, { sessionId, role: "assistant", text: finalText, ...(afterThumb ? { after: afterThumb } : {}) });
       await refreshRecords();
-      if (applied) await cacheSkillCss(prompt, key);
+      if (applied) await cacheSkillCss(prompt, key, res.css);
     }
   } catch (e) {
     status.done();
@@ -764,6 +788,7 @@ async function backfillExe() {
 }
 const addHintText = () => `共 ${installedApps.length} 个，可换肤 ${installedApps.filter((a) => a.fw).length} 个`;
 async function openAddModal(force) {
+  if (state.running) return toast("正在换肤，等它完成或先点停止");
   $("addModal").classList.remove("hidden");
   $("addSearch").value = "";
   if (force || !installedApps.length) {
@@ -809,15 +834,18 @@ function rowMsg(row, text, action) {
 }
 // 切到某软件并给一个干净会话：当前会话已有内容就新开一条，否则复用那条空会话
 async function selectAppFresh(key) {
-  state.active = key;
-  state.compareOn = false; hideSkillBar();
   const rec = await window.deskswift.getAppRecord(key);
+  // 点击添加时可能还没在换肤，等待启动完成后需要再检查一次。
+  if (state.running) return toast("正在换肤，等它完成或先点停止");
+  state.active = key;
+  hideSkillBar();
   const act = rec && (rec.sessions.find((s) => s.id === rec.activeSession) || rec.sessions[0]);
   if (act && act.messages && act.messages.length) await window.deskswift.newSession(key);
   renderApps(); renderBanner(); updateButtons();
   await loadAppSession();
   $("input").value = "";
   $("input").focus();
+  toast(`已切到 ${cur().name}，直接说想要的风格吧`);
 }
 // 启动/探测成功后：等它出现在左栏 → 记下名字和 exe → 切过去开干净会话
 async function finishAdd(r, name) {
@@ -827,7 +855,6 @@ async function finishAdd(r, name) {
   if (name) state.records[a.key] = await window.deskswift.patchApp(a.key, { name });
   state.apps = buildApps(runningApps());
   await selectAppFresh(a.key);
-  toast(`已切到 ${cur().name}，直接说想要的风格吧`);
 }
 // 主进程先探测：没在跑→启动；带端口在跑→直接切；在跑但没端口→提示并给「关掉并重新启动」
 async function launchInstalled(row, restart) {
@@ -869,10 +896,10 @@ icons();
 (async () => {
   window.deskswift.version().then((v) => ($("aboutLine").textContent = `deskswift ${v}`));
   await loadSettings();
+  maybeOnboard();
   await refreshRecords();
   await scanApps(true);
   if (!cur()) renderNoApp();
-  maybeOnboard();
   loadInstalled(); // 后台预扫已装软件，打开「添加软件」时直接出结果
   setInterval(() => scanApps(), 3000); // 自动发现软件开关，软件重开自动套回皮肤（主进程已关后台节流）
 })();

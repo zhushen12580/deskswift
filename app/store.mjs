@@ -18,7 +18,7 @@ async function write(data) {
   await writeFile(FILE(), JSON.stringify(data, null, 2));
 }
 
-// 写操作串行化，读改写防丢更新。
+// 外部读写按调用顺序执行，避免切换会话时读到旧数据或尚未写完的文件。
 let chain = Promise.resolve();
 function queue(fn) { const p = chain.then(fn, fn); chain = p.then(() => {}, () => {}); return p; }
 
@@ -37,16 +37,17 @@ function normalize(rec) {
     activeSession: "s1",
   };
 }
-const activeOf = (rec) => rec.sessions.find((s) => s.id === rec.activeSession) || rec.sessions[0];
+// 已指定会话的请求不能落到另一个会话，即使原会话已被删除。
+const sessionOf = (rec, id) => rec.sessions.find((s) => s.id === (id || rec.activeSession)) || (id ? null : rec.sessions[0]);
 
-export async function getStore() { return read(); }
+export function getStore() { return queue(read); }
 export async function getApp(appKey) {
-  const rec = (await read()).apps[appKey];
+  const rec = (await getStore()).apps[appKey];
   return rec ? normalize(rec) : null;
 }
-export async function getActiveSession(appKey) {
+export async function getActiveSession(appKey, sessionId) {
   const r = await getApp(appKey);
-  return r ? activeOf(r) : null;
+  return r ? sessionOf(r, sessionId) : null;
 }
 
 // ---- 风格技能 ----
@@ -89,12 +90,13 @@ export function deleteApp(appKey) {
     return true;
   });
 }
-// 向当前会话追加一条消息（首条 user 消息自动给默认命名的会话起名）
-export function appendSession(appKey, msg, cap = 200) {
+// 向请求发起时的会话追加消息；sessionId 只用于定位，不写入消息。
+export function appendSession(appKey, { sessionId, ...msg }, cap = 200) {
   return queue(async () => {
     const d = await read();
     const rec = normalize(d.apps[appKey] || {});
-    const s = activeOf(rec);
+    const s = sessionOf(rec, sessionId);
+    if (!s) return rec;
     if (msg.role === "user" && s.messages.length === 0 && /^会话 \d+$/.test(s.title)) {
       s.title = msg.text.replace(/[:：].*$/, "").trim().slice(0, 12) || s.title;
     }
@@ -150,12 +152,13 @@ export function deleteSession(appKey, id) {
     return rec;
   });
 }
-// 记当前会话的本机引擎续接 id
-export function setCcSession(appKey, ccSession, ccEngine) {
+// 记请求所属会话的本机引擎续接 id
+export function setCcSession(appKey, ccSession, ccEngine, sessionId) {
   return queue(async () => {
     const d = await read();
     const rec = normalize(d.apps[appKey] || {});
-    const s = activeOf(rec);
+    const s = sessionOf(rec, sessionId);
+    if (!s) return rec;
     s.ccSession = ccSession; s.ccEngine = ccEngine;
     d.apps = { ...d.apps, [appKey]: rec };
     await write(d);

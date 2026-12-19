@@ -23,8 +23,9 @@ function errMsg(ev) {
   return ev.message || "本机引擎出错";
 }
 
-// 跑一轮本机引擎。cb: onText/onTool/onToolResult/onSession/onApplyCss。返回 { text, sessionId }。
+// 跑一轮本机引擎。cb: onText/onTool/onToolResult/onSession/onApplyCss/onClearStyles。返回 { text, sessionId }。
 export async function runLocal({ engine, prompt, port = 9222, target = null, resume = null, workRoot }, cb = {}, signal) {
+  signal?.throwIfAborted();
   const adapter = adapters[engine];
   if (!adapter) throw new Error(`未知引擎 ${engine}`);
   mkdirSync(workRoot, { recursive: true });
@@ -32,22 +33,24 @@ export async function runLocal({ engine, prompt, port = 9222, target = null, res
   const mcp = createMcpServer({
     // 用实际执行结果通知界面，避免 CLI 转述的工具事件重复或误报成功。
     onToolCall: async (name, input, id) => {
+      signal?.throwIfAborted();
       const out = await runTool({ id, name, input }, port, target, cb);
       const item = out.image ? { type: "image", mimeType: "image/png", data: out.image } : { type: "text", text: String(out.text) };
       return { content: [item], isError: !!out.error };
     },
   });
   mcp.setTools(TOOLS);
-  const mcpUrl = await mcp.start();
-
-  const run = adapter.run({ prompt, system: SYSTEM, mcpUrl, mcpToken: mcp.token, resume, workRoot });
+  let run;
   const onAbort = () => run.kill();
-  signal?.addEventListener?.("abort", onAbort, { once: true });
 
   let finalText = "";
   let err = null;
   let sessionId = resume;
   try {
+    const mcpUrl = await mcp.start();
+    signal?.throwIfAborted();
+    run = adapter.run({ prompt, system: SYSTEM, mcpUrl, mcpToken: mcp.token, resume, workRoot });
+    signal?.addEventListener("abort", onAbort, { once: true });
     for await (const ev of run.events) {
       switch (ev.type) {
         case "session": sessionId = ev.id; cb.onSession?.(ev.id); break;
@@ -56,9 +59,10 @@ export async function runLocal({ engine, prompt, port = 9222, target = null, res
       }
     }
   } finally {
-    signal?.removeEventListener?.("abort", onAbort);
+    signal?.removeEventListener("abort", onAbort);
     mcp.close();
   }
+  signal?.throwIfAborted();
   if (err) throw new Error(errMsg(err));
   return { text: finalText, sessionId };
 }

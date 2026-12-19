@@ -8,13 +8,21 @@ const FILE = () => path.join(app.getPath("userData"), "settings.json");
 // autoStart: 开机自启并常驻托盘（否则没人在场给软件重应用皮肤）
 const DEFAULTS = { engine: "api", apiBase: "https://api.anthropic.com/v1", model: "claude-sonnet-5-5", apiKey: "", autoStart: false };
 
-export async function getSettings() {
+async function readSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(await readFile(FILE(), "utf8")) }; }
   catch { return { ...DEFAULTS }; }
 }
 
-export async function setSettings(patch) {
-  const s = { ...(await getSettings()), ...patch };
-  await writeFile(FILE(), JSON.stringify(s, null, 2));
-  return s;
+// 连续修改多个字段时，下一次读改写必须等上一次落盘。
+let pending = Promise.resolve();
+export function getSettings() { return pending.then(readSettings); }
+
+export function setSettings(patch) {
+  const update = pending.then(async () => {
+    const s = { ...(await readSettings()), ...patch };
+    await writeFile(FILE(), JSON.stringify(s, null, 2));
+    return s;
+  });
+  pending = update.catch(() => {});
+  return update;
 }

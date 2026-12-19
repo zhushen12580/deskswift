@@ -96,6 +96,7 @@ export async function runTool({ id, name, input }, port, target, cb) {
   try {
     out = await execTool(name, input, port, target);
     if (name === "apply_css") await cb.onApplyCss?.(input.css);
+    if (name === "clear_styles") await cb.onClearStyles?.();
   } catch (e) {
     out = { error: true, text: `工具 ${name} 失败：${e.message}` };
   }

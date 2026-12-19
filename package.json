@@ -1,7 +1,7 @@
 {
   "name": "deskswift",
   "productName": "deskswift",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "description": "一句话给任何桌面软件换肤（CLI + 内置 Agent 客户端）",

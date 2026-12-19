@@ -21,6 +21,7 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -151,12 +152,14 @@ async function launchApp(target, port) {
     throw new Error(`检测到 ${info.fw}（入口：${ENTRY_DESC[info.entry] || "未识别"}）。本阶段 launch 只自动开 Chromium 系端口。`);
   const exe = isDir(target) ? await findExe(target) : target;
   if (!exe) throw new Error("没找到可执行文件，请直接传 exe 路径。");
+  if (!statSync(exe, { throwIfNoEntry: false })?.isFile()) throw new Error(`找不到可执行文件：${exe}`);
 
   const base = { detached: true, stdio: "ignore" };
   const child =
     info.entry === "env-port"
       ? spawn(exe, [], { ...base, env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} ${NO_OCCLUSION}` } })
       : spawn(exe, [`--remote-debugging-port=${port}`, NO_OCCLUSION], base);
+  await once(child, "spawn"); // 启动前文件被移走或权限不足时，异步 error 交给调用方处理
   child.unref();
 
   const up = await waitForPort(port);
@@ -167,8 +170,12 @@ async function launchApp(target, port) {
 
 async function waitForPort(port, tries = 30) {
   for (let i = 0; i < tries; i++) {
-    try { await fetch(`http://127.0.0.1:${port}/json/version`); return true; } catch {}
-    await new Promise((r) => setTimeout(r, 500));
+    const next = Date.now() + 500;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(500) });
+      if (res.ok) return true;
+    } catch {}
+    await new Promise((r) => setTimeout(r, next - Date.now()));
   }
   return false;
 }
@@ -177,7 +184,7 @@ async function waitForPort(port, tries = 30) {
 async function listTargets(port) {
   let res;
   try {
-    res = await fetch(`http://127.0.0.1:${port}/json`);
+    res = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(1000) });
   } catch {
     throw new Error(`连不上 127.0.0.1:${port}。先 launch 目标软件，或手动带调试端口启动。`);
   }

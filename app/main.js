@@ -200,16 +200,30 @@ $desc = ''; if ($path) { try { $desc = (Get-Item $path).VersionInfo.FileDescript
 ipcMain.handle("app:info", (_e, port) => appInfo(port));
 
 // 固定皮肤：把指向该 exe 的快捷方式（开始菜单/桌面/任务栏）参数加上 --remote-debugging-port=PORT（及防遮挡参数），正常双击也带端口；port=0 取消
-ipcMain.handle("app:pinShortcut", async (_e, exe, port) => {
+async function pinShortcut(exe, port, pinnedPort) {
   const out = await psRun(String.raw`
-$sh = New-Object -ComObject WScript.Shell
+$sh = New-Object -ComObject WScript.Shell -ErrorAction Stop
 $exe = ${psq(exe)}; $port = ${Number(port) || 0}; $extra = ${psq(NO_OCCLUSION)}
 $dirs = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs", [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'), "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
-$n = 0
-foreach ($d in $dirs) { if (Test-Path $d) { Get-ChildItem $d -Recurse -Depth 3 -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { try { $s = $sh.CreateShortcut($_.FullName); if ($s.TargetPath -ieq $exe) { $a = (($s.Arguments -replace '\s*--remote-debugging-port=\d+', '') -replace ('\s*' + [regex]::Escape($extra)), '').Trim(); if ($port -gt 0) { $a = ("$a --remote-debugging-port=$port $extra").Trim() }; $s.Arguments = $a; $s.Save(); $n++ } } catch {} } } }
-$n`);
-  return { ok: true, count: Number(out) || 0 };
-});
+$pinned = ${Number(pinnedPort) || 0}
+$n = 0; $failed = 0
+foreach ($d in $dirs) {
+  if (!(Test-Path -LiteralPath $d)) { continue }
+  Get-ChildItem -LiteralPath $d -Recurse -Depth 3 -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object {
+    try { $s = $sh.CreateShortcut($_.FullName); if ($s.TargetPath -ine $exe) { return } } catch { return }
+    try {
+      if ($pinned -and $s.Arguments -notmatch "(^|\s)--remote-debugging-port=$pinned(\s|$)") { return }
+      $a = (($s.Arguments -replace '\s*--remote-debugging-port=\d+', '') -replace ('\s*' + [regex]::Escape($extra)), '').Trim()
+      if ($port -gt 0) { $a = ("$a --remote-debugging-port=$port $extra").Trim() }
+      $s.Arguments = $a; $s.Save(); $n++
+    } catch { $failed++ }
+  }
+}
+"$n,$failed"`);
+  const [count, failed] = out.split(",").map(Number);
+  return { ok: failed === 0, count };
+}
+ipcMain.handle("app:pinShortcut", (_e, exe, port, pinnedPort) => pinShortcut(exe, port, pinnedPort));
 
 // 扫开始菜单快捷方式 → 解析成 exe
 async function scanStartMenu() {
@@ -281,7 +295,12 @@ ipcMain.handle("store:saveSkill", async (_e, skill) => ({ skills: await saveSkil
 ipcMain.handle("store:deleteSkill", async (_e, id) => ({ skills: await deleteSkill(id) }));
 ipcMain.handle("store:getApp", async (_e, appKey) => getApp(appKey));
 ipcMain.handle("store:patchApp", async (_e, appKey, patch) => putApp(appKey, patch));
-ipcMain.handle("store:deleteApp", async (_e, appKey) => { delete lastCss[appKey]; return deleteApp(appKey); });
+ipcMain.handle("store:deleteApp", async (_e, appKey) => {
+  const rec = await getApp(appKey);
+  if (rec?.pinnedPort && (!rec.exe || !(await pinShortcut(rec.exe, 0, rec.pinnedPort)).ok)) return false;
+  delete lastCss[appKey];
+  return deleteApp(appKey);
+});
 ipcMain.handle("store:appendSession", async (_e, appKey, msg) => appendSession(appKey, msg));
 ipcMain.handle("store:newSession", async (_e, appKey) => newSession(appKey));
 ipcMain.handle("store:setActiveSession", async (_e, appKey, id) => setActiveSession(appKey, id));
@@ -298,15 +317,21 @@ ipcMain.handle("app:shot", async (_e, port, target) => {
   }
 });
 
+const disableAutoReapply = (appKey) => putApp(appKey, { autoReapply: false });
 // C4：清除注入的 <style>（该软件所有窗口）。disableAuto=true 时（"还原原样"按钮）同时关掉 C7 自动重应用；
 // "对比原样"的临时清除不传 disableAuto，不影响自动重应用意愿。
 ipcMain.handle("app:clear", async (_e, port, appKey, disableAuto, target) => {
+  let autoDisabled = false;
   try {
+    // 即使目标刚退出，也要记住用户要求下次保持原样。
+    if (disableAuto && appKey) {
+      await disableAutoReapply(appKey);
+      autoDisabled = true;
+    }
     await applyCSSAll(Number(port) || 9222, "", target);
-    if (disableAuto && appKey) await putApp(appKey, { autoReapply: false }).catch(() => {});
-    return { ok: true };
+    return { ok: true, autoDisabled };
   } catch (e) {
-    return { ok: false, error: e.message };
+    return { ok: false, autoDisabled, error: e.message };
   }
 });
 
@@ -334,12 +359,12 @@ ipcMain.handle("app:applyCss", async (_e, port, appKey, css, prompt, target) => 
 
 // C2/C6：跑内置 Agent（API Key 引擎）或本机 CC/Codex 引擎，过程事件推给渲染进程
 ipcMain.handle("agent:cancel", () => { agentAbort?.abort(); return true; });
-ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
-  const settings = await getSettings();
+ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey, sessionId }) => {
   const p = Number(port) || 9222;
   const abort = (agentAbort = new AbortController());
   const send = (ch, payload) => { if (!e.sender.isDestroyed()) e.sender.send(ch, payload); };
-  let applied = false;
+  // 一轮可能先注入再清除，界面只采用最后一次成功的操作。
+  let change = { applied: false };
   const callbacks = {
     onText: (t) => send("agent:text", t),
     onTool: (name, _input, id) => send("agent:tool", { name, id }),
@@ -351,11 +376,17 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
         await putApp(appKey, { lastCss: css, lastPrompt: prompt, autoReapply: true });
         lastCss[appKey] = css;
       }
-      applied = true;
+      change = { applied: true, css };
+    },
+    onClearStyles: async () => {
+      if (appKey) await disableAutoReapply(appKey);
+      change = { applied: false, cleared: true };
     },
   };
 
   try {
+    const settings = await getSettings();
+    abort.signal.throwIfAborted();
     let text;
     if (settings.engine === "api") {
       if (!settings.apiKey) return { ok: false, error: "未设置 API Key：在设置里填写，或切到本机 CC/Codex 引擎（免 Key）。" };
@@ -367,7 +398,7 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
       );
     } else {
       // 本机 CC / Codex（免 Key）：CC 自己跑 agent loop，工具经 MCP 打回主进程
-      const sess = await getActiveSession(appKey); // 续接当前会话（每会话独立 ccSession）
+      const sess = await getActiveSession(appKey, sessionId);
       const resume = sess?.ccSession && sess?.ccEngine === settings.engine ? sess.ccSession : null;
       const workRoot = path.join(app.getPath("userData"), "engines");
       try {
@@ -375,21 +406,21 @@ ipcMain.handle("agent:run", async (e, { prompt, port, target, appKey }) => {
           { engine: settings.engine, prompt, port: p, target: target || null, resume, workRoot },
           {
             ...callbacks,
-            onSession: (id) => { if (appKey) setCcSession(appKey, id, settings.engine).catch(() => {}); },
+            onSession: (id) => { if (appKey) setCcSession(appKey, id, settings.engine, sessionId).catch(() => {}); },
           },
           abort.signal,
         );
         text = r.text;
       } catch (err) {
         // resume 失效 → 清当前会话续接，下次重开。用户主动停止不算失效，保留上下文
-        if (resume && appKey && !abort.signal.aborted) await setCcSession(appKey, null, settings.engine).catch(() => {});
+        if (resume && appKey && !abort.signal.aborted) await setCcSession(appKey, null, settings.engine, sessionId).catch(() => {});
         throw err;
       }
     }
-    return { ok: true, text, applied };
+    return { ok: true, text, ...change };
   } catch (err) {
-    if (abort.signal.aborted) return { ok: false, canceled: true, error: "已停止", applied };
-    return { ok: false, error: err.message, applied };
+    if (abort.signal.aborted) return { ok: false, canceled: true, error: "已停止", ...change };
+    return { ok: false, error: err.message, ...change };
   } finally {
     if (agentAbort === abort) agentAbort = null;
   }
