@@ -27,10 +27,11 @@ if (!process.versions.electron) {
   app.setLoginItemSettings = () => {};
   const programs = ["a", "b"].map((n) => path.join(dir, "fixtures", `probe-${n}.exe`));
   const handle = ipcMain.handle.bind(ipcMain);
+  const shots = [];
   const stubs = {
     "engine:detect": () => ({ ok: true, engines: {} }),
     "app:listInstalled": () => ({ ok: true, apps: [] }),
-    "app:shot": () => ({ ok: false }),
+    "app:shot": ({ sender }) => { shots.shift()?.(sender); return { ok: false }; },
     "app:info": (_e, port) => ({ ok: true, exe: programs[port - 9222], name: port === 9222 ? "A" : "B" }),
   };
   ipcMain.handle = (channel, fn) => handle(channel, stubs[channel] || fn);
@@ -200,11 +201,16 @@ if (!process.versions.electron) {
     targets.set(9223, b);
     await js("scanApps(true)");
     assert.equal(await color(1), original);
+    // 18：新会话首次换肤和直接套用技能时，左栏应立即显示各自的名称。
+    const skinLabel = () => js('document.querySelector(".appitem.sel .sub").textContent');
+    await js("newChatSession()");
     await apply("green", false);
     assert.equal(await color(1), "rgb(0, 128, 0)");
     const good = await record();
     assert.equal(good.autoReapply, true);
     assert.match(good.lastCss, /green/);
+    assert.equal(good.skinName, "green");
+    assert.equal(await skinLabel(), "已生效 · green", "首次换肤后不应显示占位名");
     await apply("blue", true);
     assert.equal((await record()).lastCss, good.lastCss, "失败的替换不能覆盖上次成功的皮肤");
     assert.equal((await record()).lastPrompt, good.lastPrompt);
@@ -221,6 +227,7 @@ if (!process.versions.electron) {
     await js("scanApps(true)");
     await apply("purple", false);
     assert.equal(await color(1), "rgb(128, 0, 128)");
+    assert.equal(await skinLabel(), "已生效 · green", "同一会话的微调不应覆盖会话标题");
     await js('document.querySelector(".save-skill").click()');
     assert.equal(await js('document.querySelector(".skill-name-input").value'), "green", "不能用后续提示词保存之前的皮肤");
     await js('document.querySelector(".skill-name-input").value = "旧绿"; document.querySelector(".save-skill").click()');
@@ -231,7 +238,27 @@ if (!process.versions.electron) {
     await js('document.querySelector(".chip:last-child").click(); $("skillApply").click()');
     await waitFor('$("toasts")?.textContent.includes("已套用「旧绿」")');
     assert.equal(await color(1), "rgb(0, 128, 0)");
-    assert.equal(await js('document.querySelectorAll(".status").length'), 0, "已完成的请求不能再显示进行中");
+    assert.equal(await skinLabel(), "已生效 · 旧绿", "直接套用后应显示技能名");
+
+    // 16：在换肤后的截图阶段送达文本，稳定模拟最终结果先于进度事件到达。
+    for (let i = 1; i <= 5; i++) {
+      shots.push(null, (sender) => sender.send("agent:text", "迟到的回复 " + i));
+      await apply("green");
+      assert.equal(await js('$("stop").classList.contains("hidden")'), true);
+      assert.equal(await js('document.querySelectorAll(".status").length'), 0, "迟到的事件不能重新挂上进度条");
+    }
+    assert.match(await js('$("messages").textContent'), /迟到的回复 5/);
+
+    // 18：注入已成功，即使模型最后一条回复失败，左栏也应与实际皮肤一致。
+    await js("newChatSession()");
+    replies.push(() => ({ stop_reason: "tool_use", content: [
+      { type: "tool_use", id: "last", name: "apply_css", input: { css: good.lastCss } },
+    ] }), () => { throw new Error("回复中断"); });
+    await js('$("input").value = "草绿色"; send()');
+    assert.match(await js('$("messages").textContent'), /回复中断/);
+    assert.equal((await record()).skinName, "草绿色");
+    assert.equal(await skinLabel(), "已生效 · 草绿色");
+
     // 06：请求发出后，「添加软件」才返回启动结果，不能把回答送到空白会话。
     const sessionId = (await record()).activeSession;
     const answer = { stop_reason: "end_turn", content: [{ type: "text", text: "原会话的回答" }] };
@@ -289,10 +316,29 @@ if (!process.versions.electron) {
     await js("scanApps(true)");
     assert.equal(await color(1), original, "重开后保持原样");
 
+    // 17：同一软件退出时，只有仍允许自动套用才应显示恢复皮肤的提示。
+    await apply("green");
+    targets.delete(9223);
+    await js("scanApps(true)");
+    assert.match(await js('$("banner").textContent'), /启动后会自动套回上次皮肤/);
+    targets.set(9223, b);
+    await js("scanApps(true)");
+    await js('window.confirm = () => true; $("btnRestore").click()');
+    await waitFor('$("btnRestore").disabled');
+    assert.equal(await color(1), original);
+    assert.equal((await record()).autoReapply, false);
+    targets.delete(9223);
+    await js("scanApps(true)");
+    assert.equal(await js('$("banner").classList.contains("hidden")'), false);
+    assert.doesNotMatch(await js('$("banner").textContent'), /自动套回/, "还原成功后不再承诺自动套回");
+    targets.set(9223, b);
+    await js("scanApps(true)");
+    assert.equal(await color(1), original);
+
     // 09：还原时程序刚好退出。不能谎报即时清除成功，但下次也不应再自动套用。
     await apply("green");
     targets.delete(9223);
-    await js('window.confirm = () => true; $("btnRestore").click()');
+    await js('$("btnRestore").click()');
     await waitFor('$("toasts")?.textContent.includes("还原失败")');
     assert.equal((await record()).autoReapply, false, "关闭自动套用不依赖目标仍在运行");
     assert.match(await js('$("toasts").textContent'), /已停止自动套用/);

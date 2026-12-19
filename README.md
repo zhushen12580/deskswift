@@ -2,23 +2,21 @@
 
 用一句话给 Windows 桌面应用换肤。选中 draw.io、Obsidian 等应用，描述想要的配色和细节，DeskSwift 会读取界面结构、生成 CSS 并应用到窗口。你可以对比前后效果，继续微调，或一键还原。
 
-**[下载 Windows x64 安装包 · v0.1.3](https://github.com/zhushen12580/deskswift/releases/download/v0.1.3/DeskSwift-Setup-0.1.3-x64.exe)**　·　[发布说明](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.3)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
+**[下载 Windows x64 安装包 · v0.1.4](https://github.com/zhushen12580/deskswift/releases/download/v0.1.4/DeskSwift-Setup-0.1.4-x64.exe)**　·　[发布说明](https://github.com/zhushen12580/deskswift/releases/tag/v0.1.4)　·　[反馈问题](https://github.com/zhushen12580/deskswift/issues)
 
 安装包约 84.9 MiB，尚未进行代码签名，无需单独安装 Node.js。升级前请先从系统托盘菜单退出 DeskSwift，再运行安装包。
 
-SHA-256 校验值为 `f4ce262a3b7380ff7740dd166b211675d63df5e21abfd135b5003e7a631d4bfa`。
+SHA-256 校验值为 `3873a357cc947b77fa8becf2a7e3fe0fd236547b8641c968dd37e8f6d057dec3`。
 
 ![DeskSwift 客户端示例，选中 draw.io 后点击「现代墨水屏」，输入框已填入风格描述](docs/desktop.png)
 
 *上图使用示例数据，展示为 draw.io 选择「现代墨水屏」预设后的界面。*
 
-## v0.1.3 修复了什么
+## v0.1.4 更新内容
 
-- **风格和会话**　从较早的回复保存技能，会保留那一轮的提示词和样式。换肤期间再次添加软件，问答仍留在原会话。
-- **多窗口和对比**　新开或重建的窗口会自动套用已保存的皮肤。各应用独立记录「对比原样」状态，切回来点一次就能恢复皮肤。
-- **还原和移除**　在对话里清除皮肤也会停止自动套用。点击「还原原样」时，即便应用刚好退出，下次启动也会保持原样。移除已固定的软件时，DeskSwift 会先取消固定，操作失败则保留记录。
-- **设置和启动**　连续修改模型和 API 地址时，两项设置都会保存。单个调试端口响应过慢时，首次引导和其他应用的识别仍可继续。
-- **命令行和本机引擎**　`launch` 找不到指定程序时会输出简短错误。在本机引擎启动前点击停止，已取消的请求不会继续执行。
+- **左栏皮肤名**　首次换肤后，「我的软件」立即显示皮肤名。在同一会话里微调会保留原名，点击「立即套用」则显示所选技能的名称。
+- **快速回复和中断**　皮肤名取自发起请求的会话。即使模型回复很快，或样式生效后最后一条回复中断，左栏也能显示正确的名称。
+- **回归测试**　新增连续 5 轮延迟回复测试，确认任务完成后进度提示不会再次出现。还验证了点击「还原原样」后退出应用，横幅不会再提示自动套回皮肤。
 
 [查看以往版本的更新记录](https://github.com/zhushen12580/deskswift/releases)
 

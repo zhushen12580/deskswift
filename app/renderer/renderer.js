@@ -98,7 +98,7 @@ function buildApps(running) {
     if (!rec) continue;
     const base = map.get(key);
     if (!base && !rec.exe) continue; // 没记 exe 又没在跑：启动不了，不列
-    map.set(key, { ...(base || { key, running: false }), exe: base?.exe || rec.exe, recName: rec.name, lastCss: rec.lastCss, skinName: rec.skinName || shortPrompt(rec.lastPrompt || (rec.lastCss ? lastUserText(rec) : "")), pinnedPort: rec.pinnedPort });
+    map.set(key, { ...(base || { key, running: false }), exe: base?.exe || rec.exe, recName: rec.name, pinnedPort: rec.pinnedPort });
   }
   const list = [...map.values()];
   for (const a of list) {
@@ -189,8 +189,9 @@ function renderApps() {
     list.innerHTML = state.apps.map((a) => {
       const sel = a.key === state.active, comparing = state.comparing.has(a.key);
       const themed = a.running && state.themed.has(a.key) && !comparing;
-      const skin = esc(a.skinName || "自定义风格");
-      const sub = comparing ? "对比中 · 原样" : a.running ? (themed ? `已生效 · ${skin}` : "运行中 · 原样") : (a.lastCss ? `未运行 · 上次：${skin}` : "未运行");
+      const rec = state.records[a.key] || {};
+      const skin = esc(rec.skinName || shortPrompt(rec.lastPrompt || (rec.lastCss ? lastUserText(rec) : "")) || "自定义风格");
+      const sub = comparing ? "对比中 · 原样" : a.running ? (themed ? `已生效 · ${skin}` : "运行中 · 原样") : (rec.lastCss ? `未运行 · 上次：${skin}` : "未运行");
       return `<div class="appitem ${sel ? "sel" : ""} ${a.running ? "" : "off"}" data-key="${esc(a.key)}">
         <div class="ico${a.icon ? " has-img" : ""}">${icoHtml(a.icon)}</div>
         <div class="meta"><div class="nm" title="${esc(a.name)}">${esc(a.name)}</div><div class="sub">${sub}</div></div>
@@ -234,7 +235,8 @@ function renderBanner() {
   if (!a || a.running) { b.classList.add("hidden"); return; }
   b.classList.remove("hidden");
   const launching = state.launching.has(a.key);
-  const auto = a.lastCss && state.records[a.key]?.autoReapply;
+  const rec = state.records[a.key];
+  const auto = rec?.lastCss && rec.autoReapply;
   b.innerHTML = `<i data-lucide="power"></i><span>「${esc(a.name)}」没在运行。${auto ? "启动后会自动套回上次皮肤。" : ""}</span><button id="bannerLaunch" ${launching ? "disabled" : ""}>${launching ? "正在启动…" : "启动"}</button>`;
   $("bannerLaunch").addEventListener("click", () => launchFromRail(a));
   icons();
@@ -687,7 +689,10 @@ async function send() {
 
   addUser(prompt);
   $("input").value = "";
-  window.deskswift.appendSession(key, { sessionId, role: "user", text: prompt }).then(() => renderSessionTabsFor(key)); // 发出去就落盘，中途停止也不丢
+  // 发出去就落盘，中途停止也不丢。
+  window.deskswift.appendSession(key, { sessionId, role: "user", text: prompt }).then((rec) => {
+    if (state.active === key) renderSessionTabs(rec);
+  });
   const bubble = newAssistant();
   stopRequested = false;
   setRunning(true);
@@ -713,10 +718,12 @@ async function send() {
     const applied = res.applied;
     status.done();
     if (res.cleared) markRestored(key);
-    // 皮肤名取当前会话标题（标题来自这条会话的第一句，用户改过名就用改后的），微调指令不会把它冲掉
+    // 快速回复时标签可能还显示默认名称，按发起请求的会话读取已保存的标题。
     if (applied) {
       state.comparing.delete(key); state.themed.set(key, app.targetIds);
-      state.records[key] = await window.deskswift.patchApp(key, { skinName: shortPrompt($("sessionTabs").querySelector(".sess-tab.on .sess-title")?.textContent) || shortPrompt(prompt) });
+      const rec = await window.deskswift.getAppRecord(key);
+      const title = rec?.sessions.find((s) => s.id === (sessionId || rec.activeSession))?.title;
+      state.records[key] = await window.deskswift.patchApp(key, { skinName: shortPrompt(title) || shortPrompt(prompt) });
     }
     if (!res.ok) {
       if (res.canceled) addNote(bubble, "已停止");
